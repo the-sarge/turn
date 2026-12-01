@@ -27,7 +27,7 @@ Reduce `the-sarge/turn` to the kept surface wiremux consumes — root `Client` U
 
 Grilled and settled in the [scope doc](2026-08-14-molding-program-scope.md); binding facts for this track:
 
-- The fork is an owned library (ADR); API breakage is intended and versioned as `v5.1.0-gs.1` (permanent `-gs` pre-release suffix keeps consumer bumps deliberate).
+- The fork is an owned library (ADR); M0 shipped its planned API break as `v5.1.0-gs.1`. The [plain-semver tags ADR](2026-08-20-plain-semver-tags.md) retired the suffix for releases after `v5.3.0-gs.1`.
 - D1: delete the server half; root integration tests keep a real-server fixture by pinning upstream `github.com/pion/turn/v5@v5.0.12` **test-only** (collision-free due to the module rename). Transitional seam; exit = fork-owned receipt coverage (Track 2 era).
 - D4: replace all inherited pion CI with the portfolio standard via the `standardize-github-ci` flow, retaining a fuzz job over `internal/proto` (complement of D2's proto-only security watch). This plan records operator approval for that flow's implementation phase, scoped to this repository.
 - CI replacement precedes the cut: the inherited `api` (API-compat) and `e2e` workflows turn red under the cut, so cutting first leaves the default branch gated by failing checks.
@@ -41,7 +41,7 @@ Grilled and settled in the [scope doc](2026-08-14-molding-program-scope.md); bin
 | Slice | Status/disposition | Delivers | Blocked by | Removes temporary seam |
 |---|---|---|---|---|
 | 1 | complete (PR #8) | Fork-owned portfolio CI gate (+ proto fuzz) green on the full pre-cut tree | None | Coupling to pion/.goassets auto-synced CI |
-| 2 | implementation complete on merge; post-merge tag required | Kept-surface-only tree, upstream test fixture pinned, deps re-audited, tag `v5.1.0-gs.1` | Slice 1 (complete) | n/a (introduces documented transitional fixture seam) |
+| 2 | Complete (PR #14 and published tag) | Kept-surface-only tree, upstream test fixture pinned, deps re-audited, tag `v5.1.0-gs.1` | Slice 1 (complete) | n/a (introduces documented transitional fixture seam) |
 
 ## Implementation Slices
 
