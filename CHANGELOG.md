@@ -1,5 +1,15 @@
 # Changelog
 
+## v5.3.2 — 2026-12-01
+
+The UDP client now verifies the TURN response method and MESSAGE-INTEGRITY before completing an authenticated Allocate, Refresh, CreatePermission, or ChannelBind transaction. Invalid replies leave the transaction open for a genuine response. The client uses only attributes covered by the signature. The `turntest` responder signs responses to requests it can authenticate.
+
+**Server compatibility.** The initial Allocate challenge can still be an unsigned 401 with a realm and nonce. After that challenge, servers must sign success and error responses to authenticated requests, including stale-nonce (438) errors. Unsigned or unverifiable replies can exhaust retries and surface as `ErrTransactionTimeout`. A wrong password can produce that timeout even when the server signs its 401, because the client cannot verify the signature with the wrong key. See the [response authentication decision](docs/adr/2026-10-18-turn-response-authentication.md).
+
+The public Go API and Go 1.27 minimum are unchanged. The selected toolchain is Go 1.27.4. The module updates `golang.org/x/crypto` to v0.58.0 and `golang.org/x/sys` to v0.49.0.
+
+This is a source-only Go module release. Release validation runs tests on Darwin/arm64 and Linux/amd64 and cross-builds for Darwin/amd64 and Windows/amd64.
+
 ## v5.3.1 — 2026-09-15
 
 Maintenance release following `v5.3.0-gs.1`, and the first owned-library release with a plain semver tag under the [versioning decision](docs/adr/2026-08-20-plain-semver-tags.md).
