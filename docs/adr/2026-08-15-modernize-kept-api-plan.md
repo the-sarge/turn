@@ -1,7 +1,7 @@
 # Modernize the Kept API (M1) Implementation Plan
 
 **Date:** 2026-08-15
-**Status:** Accepted; all five slices complete (PRs #25, #27, #29, #32, #35); M1 implementation merged — the tag `v5.2.0-gs.1` ritual and the wiremux adoption issue follow the Slice 5 contract post-merge
+**Status:** Complete. All five slices merged (PR #25, PR #27, PR #29, PR #32, and PR #35), `v5.2.0-gs.1` was published, and wiremux adopted `v5.2.1-gs.1` (GridSwarm/wiremux PR #1181).
 **Track:** 2 of 3 in the 2026-08-14 TURN fork molding program
 **Depends on:** Track 1 (complete: `v5.1.0-gs.1` at `1ee874e`) and wiremux Slice 1.3 (complete: GridSwarm/wiremux#1162 merged as `ccd61c4`) — both gates are open
 **Related:** [Program index](2026-08-14-turn-molding-program.md), [Molding program scope](2026-08-14-molding-program-scope.md) (D1–D5, program shape M1), [Owned-library ADR](2026-08-14-owned-library-fork.md), [Cut and stabilize plan](2026-08-14-cut-and-stabilize-plan.md) (transitional fixture seam), [Prepared-only writes ADR](2026-08-15-prepared-only-writes.md), [Fork-owned fixture ADR](2026-08-15-fork-owned-test-fixture.md), wiremux consumer contract `docs/adr/2026-08-09-turn-carrier-prerequisites-plan.md` (GridSwarm/wiremux, Slice 1.3 and the 2026-08-14 fork-pivot amendment)

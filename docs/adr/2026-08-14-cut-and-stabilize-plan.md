@@ -1,7 +1,7 @@
 # Cut and Stabilize (M0) Implementation Plan
 
 **Date:** 2026-08-14
-**Status:** Accepted; Slice 1 complete (PR #8); Slice 2 implementation complete on merge, with post-merge tag issuance required for closure
+**Status:** Complete. Both slices merged (PR #8 and PR #14), and `v5.1.0-gs.1` was published at `1ee874e`.
 **Track:** 1 of 3 in the 2026-08-14 TURN fork molding program
 **Depends on:** nothing — safe to start first
 **Related:** [Molding program scope](2026-08-14-molding-program-scope.md) (grilled decisions D1–D5), [Owned-library ADR](2026-08-14-owned-library-fork.md), wiremux fork-pivot amendment (GridSwarm/wiremux#1161)
