@@ -30,7 +30,7 @@ Track 2 Slice 5 (PR #35) removed the transitional upstream fixture introduced by
 
 The December 1, 2026 [v5.3.2 release](https://github.com/the-sarge/turn/releases/tag/v5.3.2) shipped TURN response authentication.
 
-- [Remove the unused internal STUN stream adapter (#163)](https://github.com/the-sarge/turn/issues/163) is ready for implementation. The verification in the issue found only adapter-test callers.
+- [Remove the unused internal STUN stream adapter (#163)](https://github.com/the-sarge/turn/issues/163) is complete. `internal/proto/stun_conn.go` and `internal/proto/stun_conn_test.go` were removed after confirming only adapter-test callers existed.
 - [Evaluate workflow-to-Taskfile validation (#116)](https://github.com/the-sarge/turn/issues/116) remains deferred. Revisit when release workflow or Taskfile maintenance makes it relevant.
 
 ## Rules that bind every track
