@@ -71,6 +71,7 @@ Keep intermediate stale-nonce responses within one attempt. Worker registration 
 | Semantic class | Disposition | Enforcement owner | Evidence | Status |
 | --- | --- | --- | --- | --- |
 | Missing, pending or permitted IP, including two ports | Elect once, join or reuse, keep bindings distinct | Map selection with permission readiness | Concurrent preparation and request counts | Covered |
+| Caller delayed before election across retirement | No gap for a stale election, later selection uses the current member | Map selection and removal under one membership lock | Paused-lookup reproduction and production call-path inspection | Covered |
 | Final failure and subsequent caller | Retire current identity before wake, select fresh member | Map removal requested by UDPConn | Real failure and immediate retry | Covered |
 | Joined reader delayed across replacement | Original result, no ability to restart or evict the new member | Permission handle and map selection | Delayed read, repeat prepare and direct refresh | Covered |
 | Intermediate 438, then success or exhaustion | Retain through retry, remove only on final failure | UDPConn worker | Stale nonce cases | Covered |
@@ -79,7 +80,7 @@ Keep intermediate stale-nonce responses within one attempt. Worker registration 
 
 **TDD and preservation evidence**
 
-1. First expose the old split using a controlled lookup paused across failure and replacement. Demonstrate the missing refresh or extra create. When the split disappears, retain a test through the resulting selection operation and a real worker, without a permanent pause hook. Delay reading the first failure until a new caller succeeds. Check original error, fresh identity, one runner and no extra CreatePermission when preparing again.
+1. First expose the old split using a controlled lookup paused across failure and replacement. Demonstrate the missing refresh or extra create. Keep the reproduction schedule in the change description when the split disappears. Inspect the resulting production paths from `awaitPermission` through each election and removal. Check the membership lock spans selection through join or election, matching-entry removal uses that same lock, and no production caller can elect work through a retained pointer. No permanent pause hook. Separately, retain a test through the resulting selection operation and a real worker. Delay reading the first failure until a new caller succeeds. That delay tests the joined result alone. Check original error, fresh identity, one runner and no extra CreatePermission when preparing again.
 2. Observe the next explicit permission refresh in the script and decode the peer IP. Include pending and unbound membership. A successful ChannelBind also renews permission, so successful delivery cannot establish this fact. Use the actual failure path to check removal before wake. A map-only test cannot establish the worker's ordering.
 3. Preserve the two-port case, independent bindings, stale-nonce success and exhaustion, waiter-local cancellation, seal, failed registration and binding loss on refresh failure. Adapt the old same-object tests without losing their joined-error assertion. Keep every gate releasable during cleanup.
 
@@ -96,7 +97,7 @@ Keep intermediate stale-nonce responses within one attempt. Worker registration 
 
 ## Acceptance Criteria
 
-- [ ] Current membership selection and joining or electing an attempt are indivisible. A removed permission cannot start another attempt or remove its replacement.
+- [ ] Production call-path inspection shows current membership selection and joining or electing an attempt are indivisible under the same lock as identity-checked removal. A removed permission cannot start another attempt or remove its replacement.
 - [ ] Final failure retires only the matching entry before wake. A delayed joined reader sees its original result after a successful replacement.
 - [ ] Repeat preparation reuses the successful permission. A directly observed refresh includes its IP and retains pending and unbound membership.
 - [ ] Port sharing, separate bindings, intermediate 438 handling, cancellation, observed seal, worker joins and refresh failure disposition remain intact.
