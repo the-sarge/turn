@@ -6,7 +6,9 @@
 package turn
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"sync"
@@ -33,9 +35,13 @@ type observerConn struct {
 	gate           chan struct{} // Closed to release blocked writes
 	blocked        chan struct{} // Signaled once a write is blocked on the gate
 
-	mu           sync.Mutex
-	writes       [][]byte
-	destinations []string
+	mu     sync.Mutex
+	writes []recordedWrite
+}
+
+type recordedWrite struct {
+	raw         []byte
+	destination string
 }
 
 func newObserverConn() *observerConn {
@@ -53,8 +59,7 @@ func (o *observerConn) WriteTo(p []byte, to net.Addr) (int, error) {
 		<-o.gate
 	}
 	o.mu.Lock()
-	o.writes = append(o.writes, append([]byte(nil), p...))
-	o.destinations = append(o.destinations, to.String())
+	o.writes = append(o.writes, recordedWrite{raw: append([]byte(nil), p...), destination: to.String()})
 	o.mu.Unlock()
 
 	return len(p), nil
@@ -69,24 +74,81 @@ func (o *observerConn) recordedCount() int32 {
 	return int32(len(o.writes)) //nolint:gosec // Test recordings are bounded well below int32 capacity.
 }
 
-func (o *observerConn) destination(i int) string {
+func (o *observerConn) record(i int) recordedWrite {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if i >= len(o.destinations) {
-		return ""
-	}
+	w := o.writes[i]
+	w.raw = append([]byte(nil), w.raw...)
 
-	return o.destinations[i]
+	return w
 }
 
 func (o *observerConn) write(i int) []byte {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if i >= len(o.writes) {
-		return nil
+	return o.record(i).raw
+}
+
+// Each script follows completed writes, including retries from earlier phases.
+type requestReader struct {
+	conn     *observerConn
+	position int32
+	known    map[[stun.TransactionIDSize]byte]int
+}
+
+func newRequestReader(conn *observerConn) *requestReader {
+	return &requestReader{conn: conn, known: make(map[[stun.TransactionIDSize]byte]int)}
+}
+
+func (r *requestReader) next(limit int32, want *stun.MessageType) (recordedWrite, bool, error) {
+	for r.position < limit {
+		w := r.conn.record(int(r.position))
+		r.position++
+		msg := &stun.Message{Raw: w.raw}
+		if err := msg.Decode(); err != nil {
+			return w, false, fmt.Errorf("decode write %d: %w", r.position, err)
+		}
+		if i, ok := r.known[msg.TransactionID]; ok {
+			prev := r.conn.record(i)
+			if prev.destination != w.destination || !bytes.Equal(prev.raw, w.raw) {
+				return w, false, fmt.Errorf("write %d changed retry of write %d", r.position, i+1)
+			}
+			continue
+		}
+		if want == nil {
+			return w, false, fmt.Errorf("unexpected %s at write %d after last request", msg.Type, r.position)
+		}
+		if msg.Type != *want {
+			return w, false, fmt.Errorf("write %d: expected %s, got %s", r.position, *want, msg.Type)
+		}
+		r.known[msg.TransactionID] = int(r.position - 1)
+
+		return w, true, nil
 	}
 
-	return append([]byte(nil), o.writes[i]...)
+	return recordedWrite{}, false, nil
+}
+
+func (r *requestReader) await(t *testing.T, method stun.Method) recordedWrite {
+	t.Helper()
+
+	want := stun.NewType(method, stun.ClassRequest)
+	var w recordedWrite
+	var err error
+	require.Eventually(t, func() bool {
+		var found bool
+		w, found, err = r.next(r.conn.recordedCount(), &want)
+
+		return found || err != nil
+	}, 5*time.Second, time.Millisecond, "missing %s request", method)
+	require.NoError(t, err)
+
+	return w
+}
+
+// finish checks only entries already recorded at the script checkpoint.
+func (r *requestReader) finish() error {
+	_, _, err := r.next(r.conn.recordedCount(), nil)
+
+	return err
 }
 
 func (o *observerConn) ReadFrom([]byte) (int, net.Addr, error) {
@@ -187,33 +249,6 @@ func awaitWrite(t *testing.T, conn *observerConn, n int32) []byte {
 	return conn.write(int(n - 1))
 }
 
-// awaitRequestAfter waits for a request recorded at or after write index from
-// whose transaction ID differs from excludeID (skipping retransmits of the
-// excluded request), returning its raw datagram.
-func awaitRequestAfter(t *testing.T, conn *observerConn, from int32, excludeID [stun.TransactionIDSize]byte) []byte {
-	t.Helper()
-
-	var raw []byte
-	require.Eventually(t, func() bool {
-		count := conn.recordedCount()
-		for i := from; i < count; i++ {
-			candidate := conn.write(int(i))
-			if candidate == nil {
-				continue
-			}
-			if transactionID(t, candidate) != excludeID {
-				raw = candidate
-
-				return true
-			}
-		}
-
-		return false
-	}, 5*time.Second, 5*time.Millisecond, "expected request never left the socket")
-
-	return raw
-}
-
 type allocateResult struct {
 	alloc *Allocation
 	err   error
@@ -227,38 +262,4 @@ func startObservedAllocate(cl *Client, ctx context.Context) <-chan allocateResul
 	}()
 
 	return result
-}
-
-func awaitNewRefresh(
-	t *testing.T,
-	conn *observerConn,
-	excluded map[[stun.TransactionIDSize]byte]struct{},
-) []byte {
-	t.Helper()
-
-	var raw []byte
-	require.Eventually(t, func() bool {
-		for i := range conn.recordedCount() {
-			candidate := conn.write(int(i))
-			if candidate == nil {
-				continue
-			}
-
-			msg := &stun.Message{Raw: candidate}
-			if msg.Decode() != nil || msg.Type.Method != stun.MethodRefresh {
-				continue
-			}
-			if _, skip := excluded[msg.TransactionID]; skip {
-				continue
-			}
-
-			raw = candidate
-
-			return true
-		}
-
-		return false
-	}, 5*time.Second, time.Millisecond, "new Refresh request never left the socket")
-
-	return raw
 }

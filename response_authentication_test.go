@@ -23,7 +23,8 @@ func TestAllocateRejectsForgedResponses(t *testing.T) {
 	conn := newObserverConn()
 	cl := newObservedClient(t, conn)
 	result := startObservedAllocate(cl, t.Context())
-	authenticated := awaitAuthRequest(t, cl, conn)
+	requests := newRequestReader(conn)
+	authenticated := awaitAuthRequest(t, cl, requests)
 	key := stun.NewLongTermIntegrity(testUsername, "test-realm", testPassword)
 	for _, kind := range []string{"wrong method", "unsigned", "bad integrity"} {
 		responseType := stun.NewType(stun.MethodAllocate, stun.ClassSuccessResponse)
@@ -46,6 +47,7 @@ func TestAllocateRejectsForgedResponses(t *testing.T) {
 		require.NoError(t, outcome.err)
 		require.NotNil(t, outcome.alloc)
 		defer outcome.alloc.Close()
+		require.NoError(t, requests.finish())
 		assert.Equal(t, netip.MustParseAddrPort("127.0.0.1:40000"), outcome.alloc.RelayedAddr())
 	case <-time.After(time.Second):
 		t.Fatal("valid authenticated Allocate did not complete")
@@ -55,16 +57,16 @@ func TestAllocateRejectsForgedResponses(t *testing.T) {
 func TestPreparePeerRejectsForgedResponses(t *testing.T) {
 	conn := newObserverConn()
 	cl := newObservedClient(t, conn)
-	alloc := completeObservedAllocate(t, cl, conn, 1, startObservedAllocate(cl, t.Context()))
+	requests := newRequestReader(conn)
+	alloc := completeObservedAllocate(t, cl, requests, startObservedAllocate(cl, t.Context()))
 	defer alloc.Close()
-	ordinal := conn.recordedCount() + 1
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
 	go func() { result <- alloc.PreparePeer(ctx, netip.MustParseAddrPort("192.0.2.2:9999")) }()
 	key := stun.NewLongTermIntegrity(testUsername, "test-realm", testPassword)
 	for _, method := range []stun.Method{stun.MethodCreatePermission, stun.MethodChannelBind} {
-		raw := awaitWrite(t, conn, ordinal)
+		raw := requests.await(t, method).raw
 		request := &stun.Message{Raw: raw}
 		require.NoError(t, request.Decode())
 		require.Equal(t, method, request.Type.Method)
@@ -93,10 +95,10 @@ func TestPreparePeerRejectsForgedResponses(t *testing.T) {
 		valid := stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID),
 			stun.NewType(method, stun.ClassSuccessResponse), key)
 		require.NoError(t, cl.HandleInbound(valid.Raw, testServerNetAddr()))
-		ordinal++
 	}
 	select {
 	case err := <-result:
+		require.NoError(t, requests.finish())
 		require.NoError(t, err)
 	case <-ctx.Done():
 		t.Fatal("valid authenticated peer preparation did not complete")
@@ -111,7 +113,8 @@ func TestRefreshRejectsForgedResponses(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(cl.Close)
 	result := startObservedAllocate(cl, t.Context())
-	authenticated := awaitAuthRequest(t, cl, conn)
+	requests := newRequestReader(conn)
+	authenticated := awaitAuthRequest(t, cl, requests)
 	require.NoError(t, cl.HandleInbound(allocateSuccessResponseWithLifetime(t, authenticated, time.Second), testServerNetAddr()))
 	var alloc *Allocation
 	select {
@@ -122,8 +125,8 @@ func TestRefreshRejectsForgedResponses(t *testing.T) {
 		t.Fatal("Allocate did not complete")
 	}
 	defer alloc.Close()
-	ordinal := conn.recordedCount() + 1
-	refresh := awaitWrite(t, conn, ordinal)
+	refresh := requests.await(t, stun.MethodRefresh).raw
+	requireRefreshLifetime(t, refresh, time.Second)
 	key := stun.NewLongTermIntegrity(testUsername, "test-realm", testPassword)
 	for _, kind := range []string{"wrong method", "unsigned", "bad integrity", "unsigned stale nonce"} {
 		responseType := stun.NewType(stun.MethodRefresh, stun.ClassSuccessResponse)
@@ -147,12 +150,13 @@ func TestRefreshRejectsForgedResponses(t *testing.T) {
 	require.NoError(t, cl.HandleInbound(refreshSuccessResponseWithLifetime(t, refresh, time.Minute), testServerNetAddr()))
 	// The next periodic request observes the lifetime and nonce retained by the
 	// real refresh consumer. A poisoned zero lifetime would instead release.
-	nextRefresh := awaitWrite(t, conn, ordinal+1)
+	nextRefresh := requests.await(t, stun.MethodRefresh).raw
 	requireRefreshLifetime(t, nextRefresh, time.Minute)
 	request := &stun.Message{Raw: nextRefresh}
 	require.NoError(t, request.Decode())
 	var nonce stun.Nonce
 	require.NoError(t, nonce.GetFrom(request))
 	assert.Equal(t, "test-nonce", nonce.String())
+	require.NoError(t, requests.finish())
 	require.NoError(t, cl.HandleInbound(refreshSuccessResponseWithLifetime(t, nextRefresh, time.Minute), testServerNetAddr()))
 }
