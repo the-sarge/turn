@@ -1,5 +1,15 @@
 # Changelog
 
+## v5.3.3 — 2026-12-13
+
+The UDP client refuses new transaction waits once an allocation starts closing. Concurrent peer preparation now joins the current permission and keeps replacement permissions eligible for refresh.
+
+The `turntest` fixture enforces allocation expiry even when cleanup runs late. Scripted client tests now check each request against its own destination. The unused internal STUN stream adapter was removed.
+
+The public Go API and Go 1.27 minimum are unchanged. The selected toolchain is Go 1.27.5. The module updates the indirect Pion DTLS dependency to v3.1.16 and adds Pion transport v5.0.0 alongside v4.
+
+This source-only Go module release runs tests on Darwin/arm64 and Linux/amd64. Darwin/amd64 and Windows/amd64 are cross-build targets only.
+
 ## v5.3.2 — 2026-12-01
 
 The UDP client now verifies the TURN response method and MESSAGE-INTEGRITY before completing an authenticated Allocate, Refresh, CreatePermission, or ChannelBind transaction. Invalid replies leave the transaction open for a genuine response. The client uses only attributes covered by the signature. The `turntest` responder signs responses to requests it can authenticate.

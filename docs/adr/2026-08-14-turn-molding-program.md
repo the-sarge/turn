@@ -28,6 +28,8 @@ Track 2 Slice 5 (PR #35) removed the transitional upstream fixture introduced by
 
 ## Maintenance
 
+The [December 12 architecture program (#178)](https://github.com/the-sarge/turn/issues/178) is complete. Its [four changes](2026-12-12-architecture-deepening-program.md) are included in the v5.3.3 release candidate. Wiremux selected v5.3.2 at preparation time. After publication, upgrade wiremux and verify its TURN integration. Revisit packet-path optimization when a consumer needs it and production profiles identify a bottleneck.
+
 The December 1, 2026 [v5.3.2 release](https://github.com/the-sarge/turn/releases/tag/v5.3.2) shipped TURN response authentication.
 
 - [Remove the unused internal STUN stream adapter (#163)](https://github.com/the-sarge/turn/issues/163) is complete. `internal/proto/stun_conn.go` and `internal/proto/stun_conn_test.go` were removed after confirming only adapter-test callers existed.
