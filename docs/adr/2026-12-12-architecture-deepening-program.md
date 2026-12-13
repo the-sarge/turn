@@ -21,7 +21,7 @@ Retain [prepared-only writes](2026-08-15-prepared-only-writes.md), [permission o
 | T1 | [Allocation transaction admission](2026-12-12-allocation-transaction-admission-plan.md) | Pending | T1.S1 | None | 1 PR | Frontier |
 | T2 | [Permission membership](2026-12-12-permission-membership-plan.md) | Pending | T2.S1 | None | 1 PR | Frontier |
 | T3 | [Request observation](2026-12-12-request-observation-plan.md) | Pending | T3.S1 | None | 1 PR | Frontier |
-| T4 | [Allocation expiry in turntest](2026-12-12-turntest-allocation-expiry-plan.md) | Pending | T4.S1 | None | 1 PR | Frontier |
+| T4 | [Allocation expiry in turntest](2026-12-12-turntest-allocation-expiry-plan.md) | [#176](https://github.com/the-sarge/turn/issues/176) | [T4.S1 (#177)](https://github.com/the-sarge/turn/issues/177) | None | 1 PR | Complete |
 
 There are no cross-track blocking edges. Start with T1, then T2. Landing them in this order reduces conflicts in `internal/client/udp_conn.go` and lets the membership change preserve the new shutdown disposition. Each can land alone. T3 and T4 can run in parallel with each other and either client change. If working serially, take T3 before T4 because an assertion already checked the wrong write. Neither verification aid blocks a client change.
 

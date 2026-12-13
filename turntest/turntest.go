@@ -79,7 +79,7 @@ type bindingEntry struct {
 	expiresAt time.Time
 }
 
-// allocationState is one live allocation, keyed by the client's five-tuple
+// allocationState is one allocation, keyed by the client's five-tuple
 // (its source address on the server's single listener).
 type allocationState struct {
 	clientAddr  net.Addr
@@ -169,7 +169,26 @@ func (s *Server) AllocationCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	return len(s.allocs)
+	now := time.Now()
+	count := 0
+	for key := range s.allocs {
+		if s.liveAllocationLocked(key, now) != nil {
+			count++
+		}
+	}
+
+	return count
+}
+
+// liveAllocationLocked returns the current allocation until its deadline.
+// Callers sample now under mu. An expired entry still owns a socket until detached.
+func (s *Server) liveAllocationLocked(key string, now time.Time) *allocationState {
+	alloc := s.allocs[key]
+	if alloc == nil || !now.Before(alloc.expiresAt) {
+		return nil
+	}
+
+	return alloc
 }
 
 // InjectStaleNonce invalidates the server's current nonce: the next
@@ -249,8 +268,8 @@ func (s *Server) sweep() {
 		select {
 		case <-s.done:
 			return
-		case now := <-ticker.C:
-			for _, relay := range s.expire(now) {
+		case <-ticker.C:
+			for _, relay := range s.expire() {
 				_ = relay.Close()
 			}
 		}
@@ -259,13 +278,17 @@ func (s *Server) sweep() {
 
 // expire removes expired state under the lock and returns the relay sockets
 // of expired allocations for closing outside it.
-func (s *Server) expire(now time.Time) []net.PacketConn {
+func (s *Server) expire() []net.PacketConn {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	return s.expireLocked(time.Now())
+}
+
+func (s *Server) expireLocked(now time.Time) []net.PacketConn {
 	var closers []net.PacketConn
 	for key, alloc := range s.allocs {
-		if now.After(alloc.expiresAt) {
+		if s.liveAllocationLocked(key, now) == nil {
 			delete(s.allocs, key)
 			closers = append(closers, alloc.relay)
 
@@ -311,8 +334,13 @@ func (s *Server) forwardFromPeer(alloc *allocationState, data []byte, peerAddr n
 	}
 	peer := netip.AddrPortFrom(peerUDP.AddrPort().Addr().Unmap(), peerUDP.AddrPort().Port())
 
-	now := time.Now()
 	s.mu.Lock()
+	now := time.Now()
+	if s.liveAllocationLocked(alloc.clientAddr.String(), now) != alloc {
+		s.mu.Unlock()
+
+		return
+	}
 	expiry, havePerm := alloc.permissions[peer.Addr()]
 	if !havePerm || !now.Before(expiry) {
 		s.mu.Unlock()
