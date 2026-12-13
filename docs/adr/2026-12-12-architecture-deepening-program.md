@@ -1,6 +1,6 @@
 # Architecture deepening program — 2026-12-12
 
-**Status** Implementation underway. Four independent changes, one intended pull request each.
+**Status** Complete. All four slices have landed.
 
 ## What this is
 
@@ -19,7 +19,7 @@ Retain [prepared-only writes](2026-08-15-prepared-only-writes.md), [permission o
 | Track | Plan | Parent issue | Slice | Blocked by | Size | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | T1 | [Allocation transaction admission](2026-12-12-allocation-transaction-admission-plan.md) | [#170](https://github.com/the-sarge/turn/issues/170) | [T1.S1 (#171)](https://github.com/the-sarge/turn/issues/171) | None | 1 PR | Complete |
-| T2 | [Permission membership](2026-12-12-permission-membership-plan.md) | Pending | T2.S1 | None | 1 PR | Frontier |
+| T2 | [Permission membership](2026-12-12-permission-membership-plan.md) | [#172](https://github.com/the-sarge/turn/issues/172) | [T2.S1 (#173)](https://github.com/the-sarge/turn/issues/173) | None | 1 PR | Complete |
 | T3 | [Request observation](2026-12-12-request-observation-plan.md) | [#174](https://github.com/the-sarge/turn/issues/174) | [T3.S1 (#175)](https://github.com/the-sarge/turn/issues/175) | None | 1 PR | Complete |
 | T4 | [Allocation expiry in turntest](2026-12-12-turntest-allocation-expiry-plan.md) | [#176](https://github.com/the-sarge/turn/issues/176) | [T4.S1 (#177)](https://github.com/the-sarge/turn/issues/177) | None | 1 PR | Complete |
 

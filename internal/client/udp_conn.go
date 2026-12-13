@@ -272,51 +272,22 @@ func (c *UDPConn) PreparePeer(ctx context.Context, peer netip.AddrPort) error {
 // awaitPermission blocks until a permission for peer is installed, the shared
 // create attempt fails, or ctx is canceled.
 func (c *UDPConn) awaitPermission(ctx context.Context, peer netip.AddrPort) error {
-	for {
-		perm := c.permMap.getOrCreate(peer)
-		permitted, _ := perm.readiness()
-		if permitted {
-			return nil
-		}
-
-		attempt, fresh := perm.beginOrJoin()
-		if attempt == nil {
-			continue
-		}
-		if fresh {
-			c.runPermissionAttempt(perm, peer)
-		}
-
-		select {
-		case <-attempt.done:
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		case <-c.closeCh:
-			return c.closedErr()
-		}
-
-		permitted, err := c.permissionAttemptResult(perm, attempt)
-		if err != nil {
-			return err
-		}
-		if permitted {
-			return nil
-		}
-		// The attempt we joined predates our loop iteration; re-evaluate.
+	perm, attempt, fresh := c.permMap.beginOrJoin(peer)
+	if attempt == nil {
+		return nil
 	}
-}
-
-// permissionAttemptResult preserves the exact attempt generation a caller
-// joined before consulting readiness established by any later attempt.
-func (*UDPConn) permissionAttemptResult(
-	perm *permission,
-	attempt *permissionAttempt,
-) (permitted bool, err error) {
-	if err = attempt.result(); err != nil {
-		return false, err
+	if fresh {
+		c.runPermissionAttempt(perm, peer)
 	}
 
-	return perm.readiness()
+	select {
+	case <-attempt.done:
+		return attempt.result()
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	case <-c.closeCh:
+		return c.closedErr()
+	}
 }
 
 func (c *UDPConn) runPermissionAttempt(perm *permission, peer netip.AddrPort) {
@@ -355,7 +326,7 @@ func (c *UDPConn) startPermissionAttempt(perm *permission, peer netip.AddrPort) 
 			}
 		}
 		if deleteOnFailure {
-			c.permMap.delete(peer)
+			c.permMap.remove(perm)
 		}
 		perm.resolve(err)
 	}()

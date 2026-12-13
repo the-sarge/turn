@@ -1,7 +1,7 @@
 # Permission membership implementation plan
 
 - **Date** 2026-12-12
-- **Status** Accepted, awaiting implementation
+- **Status** Complete via [#173](https://github.com/the-sarge/turn/issues/173)
 - **Track** 2 of 4 in the [December architecture deepening program](2026-12-12-architecture-deepening-program.md)
 - **Depends on** Nothing
 - **Related** [Permission ownership](2026-08-19-permission-owns-its-attempt.md), [readiness](2026-08-19-permission-readiness-plan.md), [binding readiness](2026-08-19-channel-binding-readiness-plan.md), [prepared-only writes](2026-08-15-prepared-only-writes.md)
@@ -42,7 +42,7 @@ Keep intermediate stale-nonce responses within one attempt. Worker registration 
 
 | Slice | Disposition | Delivers | Blocked by | Removes temporary seam |
 | --- | --- | --- | --- | --- |
-| T2.S1 | New | Join the current permission and keep its replacement refreshable | None | None |
+| T2.S1 | Complete | Join the current permission and keep its replacement refreshable | None | None |
 
 ## Implementation Slices
 
@@ -97,10 +97,10 @@ Keep intermediate stale-nonce responses within one attempt. Worker registration 
 
 ## Acceptance Criteria
 
-- [ ] Production call-path inspection shows current membership selection and joining or electing an attempt are indivisible under the same lock as identity-checked removal. A removed permission cannot start another attempt or remove its replacement.
-- [ ] Final failure retires only the matching entry before wake. A delayed joined reader sees its original result after a successful replacement.
-- [ ] Repeat preparation reuses the successful permission. A directly observed refresh includes its IP and retains pending and unbound membership.
-- [ ] Port sharing, separate bindings, intermediate 438 handling, cancellation, observed seal, worker joins and refresh failure disposition remain intact.
+- [x] Production call-path inspection shows current membership selection and joining or electing an attempt are indivisible under the same lock as identity-checked removal. A removed permission cannot start another attempt or remove its replacement.
+- [x] Final failure retires only the matching entry before wake. A delayed joined reader sees its original result after a successful replacement.
+- [x] Repeat preparation reuses the successful permission. A directly observed refresh includes its IP and retains pending and unbound membership.
+- [x] Port sharing, separate bindings, intermediate 438 handling, cancellation, observed seal, worker joins and refresh failure disposition remain intact.
 
 ## Validation Gates
 

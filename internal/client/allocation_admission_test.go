@@ -51,8 +51,7 @@ func TestAllocationAdmission(t *testing.T) {
 		synctest.Wait()
 		require.NotNil(t, delayed)
 		require.Equal(t, stun.MethodCreatePermission, delayed.Type.Method)
-		perm := conn.permMap.getOrCreate(peer)
-		attempt, fresh := perm.beginOrJoin()
+		_, attempt, fresh := conn.permMap.beginOrJoin(peer)
 		require.False(t, fresh)
 
 		joined := make(chan error, 1)
@@ -88,8 +87,7 @@ func TestAllocationAdmissionAbortDuringSelfSeal(t *testing.T) {
 		}
 		conn := NewUDPConn(config, registry.AbortCurrent)
 		peer := netip.MustParseAddrPort("192.0.2.2:9000")
-		perm := conn.permMap.getOrCreate(peer)
-		attempt, fresh := perm.beginOrJoin()
+		perm, attempt, fresh := conn.permMap.beginOrJoin(peer)
 		require.True(t, fresh)
 		require.True(t, conn.startPermissionAttempt(perm, peer))
 		synctest.Wait()
