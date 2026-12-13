@@ -143,6 +143,7 @@ func TestObserverScriptOrder(t *testing.T) {
 		extra      []byte
 		moved      bool
 		beforeBind bool
+		retryFirst bool
 		wantError  string
 	}{
 		{name: "unchanged retry", extra: bind.Raw},
@@ -151,7 +152,7 @@ func TestObserverScriptOrder(t *testing.T) {
 		{name: "malformed suffix", extra: []byte("invalid"), wantError: "decode"},
 		{name: "changed bytes", extra: changed.Raw, wantError: "changed"},
 		{name: "changed destination", extra: bind.Raw, moved: true, wantError: "changed"},
-		{name: "unexpected suffix", extra: request(stun.MethodCreatePermission).Raw, wantError: "unexpected"},
+		{name: "unexpected suffix after retry", retryFirst: true, extra: request(stun.MethodCreatePermission).Raw, wantError: "unexpected"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn := newObserverConn()
@@ -167,6 +168,9 @@ func TestObserverScriptOrder(t *testing.T) {
 				write(tc.extra)
 			}
 			write(bind.Raw)
+			if tc.retryFirst {
+				write(bind.Raw)
+			}
 			if tc.moved {
 				to = fallbackLocalAddr("127.0.0.1:9999")
 			}
