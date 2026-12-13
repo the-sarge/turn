@@ -115,7 +115,7 @@ func (s *Server) authenticate(msg *stun.Message, from net.Addr) bool {
 }
 
 // handleAllocate answers an authenticated UDP Allocate with a per-allocation
-// relay socket, or 437 for a second Allocate on the same five-tuple.
+// relay socket, or 437 for a live allocation on the same five-tuple.
 func (s *Server) handleAllocate(msg *stun.Message, from net.Addr) {
 	if !s.authenticate(msg, from) {
 		return
@@ -132,7 +132,7 @@ func (s *Server) handleAllocate(msg *stun.Message, from net.Addr) {
 	if !ok {
 		return
 	}
-	if s.allocationExists(from.String()) {
+	if !s.prepareAllocation(from.String()) {
 		s.sendError(from, msg, stun.CodeAllocMismatch)
 
 		return
@@ -148,7 +148,6 @@ func (s *Server) handleAllocate(msg *stun.Message, from net.Addr) {
 	alloc := &allocationState{
 		clientAddr:  from,
 		relay:       relay,
-		expiresAt:   time.Now().Add(s.allocationLifetime()),
 		permissions: make(map[netip.Addr]time.Time),
 		bindings:    make(map[uint16]bindingEntry),
 	}
@@ -191,14 +190,24 @@ func (s *Server) openRelay() (net.PacketConn, *net.UDPAddr, bool) {
 	return relay, relayUDP, true
 }
 
-// allocationExists reports whether the five-tuple already has an allocation.
-func (s *Server) allocationExists(key string) bool {
+// prepareAllocation rejects live duplicates. The listener serializes Allocate
+// requests, so only the operation that detaches a relay needs to close it.
+func (s *Server) prepareAllocation(key string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.liveAllocationLocked(key, time.Now()) != nil {
+		s.mu.Unlock()
 
-	_, ok := s.allocs[key]
+		return false
+	}
+	old := s.allocs[key]
+	delete(s.allocs, key)
+	s.mu.Unlock()
 
-	return ok
+	if old != nil {
+		_ = old.relay.Close()
+	}
+
+	return true
 }
 
 // storeAllocation registers alloc and reserves its relay reader in the close
@@ -210,6 +219,7 @@ func (s *Server) storeAllocation(key string, alloc *allocationState) bool {
 	if s.closed {
 		return false
 	}
+	alloc.expiresAt = time.Now().Add(s.allocationLifetime())
 	s.allocs[key] = alloc
 	s.wg.Add(1)
 
@@ -260,16 +270,17 @@ func (s *Server) deleteAllocation(key string) {
 }
 
 // extendAllocation renews the five-tuple's allocation expiry. It reports
-// false when no allocation exists.
+// false when no live allocation exists.
 func (s *Server) extendAllocation(key string, lifetime time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	alloc, ok := s.allocs[key]
-	if !ok {
+	now := time.Now()
+	alloc := s.liveAllocationLocked(key, now)
+	if alloc == nil {
 		return false
 	}
-	alloc.expiresAt = time.Now().Add(lifetime)
+	alloc.expiresAt = now.Add(lifetime)
 
 	return true
 }
@@ -324,16 +335,17 @@ func xorPeerAddresses(msg *stun.Message) []netip.Addr {
 }
 
 // permit installs every peer IP's permission on the five-tuple's allocation.
-// It reports false when no allocation exists.
+// It reports false when no live allocation exists.
 func (s *Server) permit(key string, peers []netip.Addr) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	alloc, ok := s.allocs[key]
-	if !ok {
+	now := time.Now()
+	alloc := s.liveAllocationLocked(key, now)
+	if alloc == nil {
 		return false
 	}
-	expiry := time.Now().Add(s.permissionTimeout())
+	expiry := now.Add(s.permissionTimeout())
 	for _, peer := range peers {
 		alloc.permissions[peer] = expiry
 	}
@@ -380,24 +392,24 @@ func (s *Server) handleChannelBind(msg *stun.Message, from net.Addr) {
 }
 
 // bindChannel records the channel binding and refreshes the peer's
-// permission. It reports false when no allocation exists.
+// permission. It reports false when no live allocation exists.
 func (s *Server) bindChannel(key string, number uint16, peer netip.AddrPort) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	alloc, ok := s.allocs[key]
-	if !ok {
+	now := time.Now()
+	alloc := s.liveAllocationLocked(key, now)
+	if alloc == nil {
 		return false
 	}
-	now := time.Now()
 	alloc.bindings[number] = bindingEntry{peer: peer, expiresAt: now.Add(s.channelBindTimeout())}
 	alloc.permissions[peer.Addr()] = now.Add(s.permissionTimeout())
 
 	return true
 }
 
-// handleChannelData forwards one client ChannelData datagram to the bound
-// peer; data on an unbound or expired channel is dropped.
+// handleChannelData forwards client datagrams only through a live allocation
+// with a live channel binding for the requested number.
 func (s *Server) handleChannelData(pkt []byte, from net.Addr) {
 	chData := &proto.ChannelData{Raw: pkt}
 	if err := chData.Decode(); err != nil {
@@ -416,12 +428,13 @@ func (s *Server) channelPeer(key string, number uint16) (net.PacketConn, netip.A
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	alloc, ok := s.allocs[key]
-	if !ok {
+	now := time.Now()
+	alloc := s.liveAllocationLocked(key, now)
+	if alloc == nil {
 		return nil, netip.AddrPort{}, false
 	}
 	bound, ok := alloc.bindings[number]
-	if !ok || time.Now().After(bound.expiresAt) {
+	if !ok || now.After(bound.expiresAt) {
 		return nil, netip.AddrPort{}, false
 	}
 

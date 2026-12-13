@@ -1,7 +1,7 @@
 # Allocation expiry in turntest implementation plan
 
 - **Date** 2026-12-12
-- **Status** Accepted, awaiting implementation
+- **Status** Complete ([#177](https://github.com/the-sarge/turn/issues/177))
 - **Track** 4 of 4 in the [December architecture deepening program](2026-12-12-architecture-deepening-program.md)
 - **Depends on** Nothing
 - **Related** [Fork-owned fixture](2026-08-15-fork-owned-test-fixture.md), [prepared-only writes](2026-08-15-prepared-only-writes.md)
@@ -42,7 +42,7 @@ Positive Refresh renews only a live Allocation. On expired or absent state use t
 
 | Slice | Disposition | Delivers | Blocked by | Removes temporary seam |
 | --- | --- | --- | --- | --- |
-| T4.S1 | New | Enforce the Allocation deadline before fixture cleanup | None | None |
+| T4.S1 | Complete | Enforce the Allocation deadline before fixture cleanup | None | None |
 
 ## Implementation Slices
 
@@ -87,10 +87,10 @@ Positive Refresh renews only a live Allocation. On expired or absent state use t
 
 ## Acceptance Criteria
 
-- [ ] The controlled live, equality and expired examples agree before and after sweep. Count is observational. Late positive Refresh cannot revive expired state.
-- [ ] Expired state cannot authorize permission or binding updates or either relay direction. Timely renewal, live duplicate 437, absent Release and live child behavior survive.
-- [ ] Same-tuple replacement starts clean and rejects a detached reader even with a future deadline. Allocate closes a predecessor it removes before replacement. A sweep-owned close can finish later. Only the remover closes the relay, once. Shutdown joins the readers and publication cannot escape the closed gate.
-- [ ] The change stays in the fixture and its tests with no new public option.
+- [x] The controlled live, equality and expired examples agree before and after sweep. Count is observational. Late positive Refresh cannot revive expired state.
+- [x] Expired state cannot authorize permission or binding updates or either relay direction. Timely renewal, live duplicate 437, absent Release and live child behavior survive.
+- [x] Same-tuple replacement starts clean and rejects a detached reader even with a future deadline. Allocate closes a predecessor it removes before replacement. A sweep-owned close can finish later. Only the remover closes the relay, once. Shutdown joins the readers and publication cannot escape the closed gate.
+- [x] The change stays in the fixture and its tests with no new public option.
 
 ## Validation Gates
 

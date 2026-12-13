@@ -41,7 +41,7 @@ func TestForwardFromPeerRequiresLivePermission(t *testing.T) {
 			srv, alloc, conn, peer := peerDeliveryFixture()
 			alloc.permissions[peer.Addr()] = time.Now().Add(-time.Hour)
 			if sweep {
-				require.Empty(t, srv.expire(time.Now()))
+				require.Empty(t, srv.expire())
 				require.Empty(t, alloc.permissions)
 			}
 			require.Len(t, alloc.bindings, 1, "permission expiry must leave the live binding intact")
