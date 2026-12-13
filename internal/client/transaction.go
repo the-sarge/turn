@@ -51,19 +51,27 @@ func NewTransactionRegistry(send func([]byte) (int, error), rto time.Duration) *
 }
 
 // Perform registers, initially sends, and waits for one verified response.
-// A nil integrity key is allowed only for the initial Allocate challenge.
-func (r *TransactionRegistry) Perform(msg *stun.Message, integrity stun.MessageIntegrity) (*stun.Message, error) {
-	entry, err := r.begin(msg, integrity, make(chan transactionResult, 1))
+// A refusal or registry abort is distinct from a socket error, even when
+// both match net.ErrClosed. Only the Allocation interprets its own seal.
+func (r *TransactionRegistry) Perform(
+	msg *stun.Message, integrity stun.MessageIntegrity, sealed <-chan struct{},
+) (*stun.Message, error) {
+	entry, err := r.begin(msg, integrity, make(chan transactionResult, 1), sealed)
 	if err != nil {
 		return nil, err
 	}
 
-	return waitForTransaction(entry)
+	result, ok := <-entry.resultCh
+	if !ok {
+		return nil, errWaitInterrupted
+	}
+
+	return result.msg, result.err
 }
 
 // Start registers and initially sends one fire-and-forget transaction.
 func (r *TransactionRegistry) Start(msg *stun.Message, integrity stun.MessageIntegrity) error {
-	_, err := r.begin(msg, integrity, nil)
+	_, err := r.begin(msg, integrity, nil, nil)
 
 	return err
 }
@@ -78,7 +86,7 @@ func (r *TransactionRegistry) PerformWithContext(
 		return nil, context.Cause(ctx)
 	}
 
-	entry, err := r.begin(msg, integrity, make(chan transactionResult, 1))
+	entry, err := r.begin(msg, integrity, make(chan transactionResult, 1), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +117,7 @@ func (r *TransactionRegistry) begin(
 	msg *stun.Message,
 	integrity stun.MessageIntegrity,
 	resultCh chan transactionResult,
+	sealed <-chan struct{},
 ) (*transactionRegistryEntry, error) {
 	if len(integrity) == 0 && (msg.Type.Method != stun.MethodAllocate || msg.Contains(stun.AttrMessageIntegrity)) {
 		return nil, errResponseIntegrityRequired
@@ -127,6 +136,15 @@ func (r *TransactionRegistry) begin(
 	}
 
 	r.mutex.Lock()
+	// The open sample admits the wait. If seal follows that sample,
+	// AbortCurrent must wait for insertion before taking its snapshot.
+	select {
+	case <-sealed:
+		r.mutex.Unlock()
+
+		return nil, errWaitInterrupted
+	default:
+	}
 	if _, exists := r.live[msg.TransactionID]; exists {
 		r.mutex.Unlock()
 

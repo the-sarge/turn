@@ -41,7 +41,7 @@ func (s *testConnScript) WriteTo(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func (s *testConnScript) PerformTransaction(msg *stun.Message) (*stun.Message, error) {
+func (s *testConnScript) PerformTransaction(msg *stun.Message, _ <-chan struct{}) (*stun.Message, error) {
 	if s.performTransaction != nil {
 		return s.performTransaction(msg)
 	}

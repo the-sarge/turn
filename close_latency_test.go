@@ -70,8 +70,8 @@ func newSilentServerAllocation(t *testing.T) (*client.UDPConn, <-chan string, ne
 
 	config := &client.AllocationConfig{
 		WriteTo: cl.sendToServer,
-		PerformTransaction: func(msg *stun.Message) (*stun.Message, error) {
-			return cl.transactions.Perform(msg, stun.NewShortTermIntegrity(testPassword))
+		PerformTransaction: func(msg *stun.Message, sealed <-chan struct{}) (*stun.Message, error) {
+			return cl.transactions.Perform(msg, stun.NewShortTermIntegrity(testPassword), sealed)
 		},
 		StartTransaction: func(msg *stun.Message) error {
 			if msg.Type.Method == stun.MethodRefresh {

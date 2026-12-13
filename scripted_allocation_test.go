@@ -48,7 +48,7 @@ func (s *scriptedAllocationScript) writeTo(data []byte) (int, error) {
 }
 
 func (s *scriptedAllocationScript) transact(
-	msg *stun.Message,
+	msg *stun.Message, _ <-chan struct{},
 ) (*stun.Message, error) {
 	if s.performTransaction != nil {
 		return s.performTransaction(msg)

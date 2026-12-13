@@ -34,12 +34,12 @@ func TestTransactionRegistryInitialSendFailureRollsBack(t *testing.T) {
 		return len(request.Raw), nil
 	}, time.Hour)
 
-	_, err := registry.Perform(request, transactionTestIntegrity())
+	_, err := registry.Perform(request, transactionTestIntegrity(), nil)
 	require.ErrorIs(t, err, sendErr)
 
 	resultCh := make(chan *stun.Message, 1)
 	go func() {
-		result, _ := registry.Perform(request, transactionTestIntegrity())
+		result, _ := registry.Perform(request, transactionTestIntegrity(), nil)
 		resultCh <- result
 	}()
 	require.Eventually(t, func() bool { return sends.Load() == 2 }, time.Second, time.Millisecond)
@@ -69,12 +69,12 @@ func TestTransactionRegistryRejectsDuplicateLiveID(t *testing.T) {
 
 	firstResult := make(chan *stun.Message, 1)
 	go func() {
-		result, _ := registry.Perform(request, transactionTestIntegrity())
+		result, _ := registry.Perform(request, transactionTestIntegrity(), nil)
 		firstResult <- result
 	}()
 	require.Eventually(t, func() bool { return sends.Load() == 1 }, time.Second, time.Millisecond)
 
-	_, err := registry.Perform(request, transactionTestIntegrity())
+	_, err := registry.Perform(request, transactionTestIntegrity(), nil)
 	require.ErrorIs(t, err, errTransactionAlreadyExists)
 	assert.Equal(t, int32(1), sends.Load(), "a duplicate must not reach the socket")
 
@@ -100,7 +100,7 @@ func TestTransactionRegistryAbortWinsBlockedInitialSend(t *testing.T) {
 
 	resultCh := make(chan error, 1)
 	go func() {
-		_, err := registry.Perform(request, transactionTestIntegrity())
+		_, err := registry.Perform(request, transactionTestIntegrity(), nil)
 		resultCh <- err
 	}()
 	<-sendStarted
@@ -165,7 +165,7 @@ func TestTransactionRegistryExhaustionSendsSevenByteIdenticalRequests(t *testing
 
 	resultCh := make(chan error, 1)
 	go func() {
-		_, err := registry.Perform(request, transactionTestIntegrity())
+		_, err := registry.Perform(request, transactionTestIntegrity(), nil)
 		resultCh <- err
 	}()
 	<-initialSent
@@ -200,7 +200,7 @@ func TestTransactionRegistryResponseWinsBlockedInitialSend(t *testing.T) {
 
 	resultCh := make(chan *stun.Message, 1)
 	go func() {
-		result, _ := registry.Perform(request, transactionTestIntegrity())
+		result, _ := registry.Perform(request, transactionTestIntegrity(), nil)
 		resultCh <- result
 	}()
 	<-sendStarted
@@ -231,7 +231,7 @@ func TestTransactionRegistryInitialSendErrorSurvivesAbort(t *testing.T) {
 
 	resultCh := make(chan error, 1)
 	go func() {
-		_, err := registry.Perform(request, transactionTestIntegrity())
+		_, err := registry.Perform(request, transactionTestIntegrity(), nil)
 		resultCh <- err
 	}()
 	<-sendStarted
@@ -299,7 +299,7 @@ func TestTransactionRegistryClaimDuringBlockedRetryPreventsRearm(t *testing.T) {
 			}
 			outcomeCh := make(chan outcome, 1)
 			go func() {
-				result, err := registry.Perform(request, transactionTestIntegrity())
+				result, err := registry.Perform(request, transactionTestIntegrity(), nil)
 				outcomeCh <- outcome{result: result, err: err}
 			}()
 			<-retryStarted
@@ -342,13 +342,13 @@ func TestTransactionRegistryWaitedRetryFailureRetires(t *testing.T) {
 		return len(raw), nil
 	}, time.Millisecond)
 
-	_, err := registry.Perform(request, transactionTestIntegrity())
+	_, err := registry.Perform(request, transactionTestIntegrity(), nil)
 	require.ErrorIs(t, err, retryErr)
 	assert.Equal(t, int32(2), sends.Load())
 
 	resultCh := make(chan *stun.Message, 1)
 	go func() {
-		result, _ := registry.Perform(request, transactionTestIntegrity())
+		result, _ := registry.Perform(request, transactionTestIntegrity(), nil)
 		resultCh <- result
 	}()
 	<-replacementStarted

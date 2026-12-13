@@ -26,7 +26,7 @@ func TestTransactionRegistryRejectsForgedResponses(t *testing.T) {
 					request := stun.MustBuild(stun.TransactionID, stun.NewType(method, stun.ClassRequest), key)
 					registry := NewTransactionRegistry(func(raw []byte) (int, error) { return len(raw), nil }, time.Hour)
 					t.Cleanup(registry.AbortCurrent)
-					entry, err := registry.begin(request, key, make(chan transactionResult, 1))
+					entry, err := registry.begin(request, key, make(chan transactionResult, 1), nil)
 					require.NoError(t, err)
 
 					responseType := stun.NewType(method, stun.ClassSuccessResponse)
@@ -69,7 +69,7 @@ func TestTransactionRegistryAllocateChallenge(t *testing.T) {
 			request := stun.MustBuild(stun.TransactionID, stun.NewType(stun.MethodAllocate, stun.ClassRequest))
 			registry := NewTransactionRegistry(func(raw []byte) (int, error) { return len(raw), nil }, time.Hour)
 			t.Cleanup(registry.AbortCurrent)
-			entry, err := registry.begin(request, nil, make(chan transactionResult, 1))
+			entry, err := registry.begin(request, nil, make(chan transactionResult, 1), nil)
 			require.NoError(t, err)
 			responseType := stun.NewType(stun.MethodAllocate, stun.ClassErrorResponse)
 			code := stun.CodeUnauthorized
@@ -121,7 +121,7 @@ func TestTransactionRegistryStaleNonceRequiresAuthentication(t *testing.T) {
 						stun.NewRealm("realm"), stun.NewNonce("old nonce"), key)
 					registry := NewTransactionRegistry(func(raw []byte) (int, error) { return len(raw), nil }, time.Hour)
 					t.Cleanup(registry.AbortCurrent)
-					entry, err := registry.begin(request, key, make(chan transactionResult, 1))
+					entry, err := registry.begin(request, key, make(chan transactionResult, 1), nil)
 					require.NoError(t, err)
 					forged := stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID),
 						stun.NewType(method, stun.ClassErrorResponse), stun.ErrorCodeAttribute{Code: stun.CodeStaleNonce})
@@ -167,7 +167,7 @@ func TestTransactionRegistryHidesUnauthenticatedAttributes(t *testing.T) {
 	request := stun.MustBuild(stun.TransactionID, stun.NewType(stun.MethodAllocate, stun.ClassRequest), key)
 	registry := NewTransactionRegistry(func(raw []byte) (int, error) { return len(raw), nil }, time.Hour)
 	t.Cleanup(registry.AbortCurrent)
-	entry, err := registry.begin(request, key, make(chan transactionResult, 1))
+	entry, err := registry.begin(request, key, make(chan transactionResult, 1), nil)
 	require.NoError(t, err)
 	response := stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID),
 		stun.NewType(stun.MethodAllocate, stun.ClassSuccessResponse), key,
@@ -185,7 +185,7 @@ func TestTransactionRegistryCopiesResponseKey(t *testing.T) {
 		stun.NewType(stun.MethodBinding, stun.ClassSuccessResponse), key)
 	registry := NewTransactionRegistry(func(raw []byte) (int, error) { return len(raw), nil }, time.Hour)
 	t.Cleanup(registry.AbortCurrent)
-	entry, err := registry.begin(request, key, make(chan transactionResult, 1))
+	entry, err := registry.begin(request, key, make(chan transactionResult, 1), nil)
 	require.NoError(t, err)
 	key[0] ^= 0xff
 	registry.Complete(response)
@@ -228,7 +228,7 @@ func TestTransactionRegistryRequiresIntegrityKey(t *testing.T) {
 
 				return 0, nil
 			}, time.Hour)
-			_, err := registry.Perform(request, nil)
+			_, err := registry.Perform(request, nil, nil)
 			require.ErrorIs(t, err, errResponseIntegrityRequired)
 			assert.Empty(t, registry.live)
 		})

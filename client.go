@@ -293,8 +293,8 @@ func (c *Client) Allocate(ctx context.Context) (*Allocation, error) {
 
 	relayedConn := client.NewUDPConn(&client.AllocationConfig{
 		WriteTo: c.sendToServer,
-		PerformTransaction: func(msg *stun.Message) (*stun.Message, error) {
-			return c.transactions.Perform(msg, exchange.integrity)
+		PerformTransaction: func(msg *stun.Message, sealed <-chan struct{}) (*stun.Message, error) {
+			return c.transactions.Perform(msg, exchange.integrity, sealed)
 		},
 		StartTransaction: func(msg *stun.Message) error {
 			return c.transactions.Start(msg, exchange.integrity)
