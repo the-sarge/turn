@@ -1,7 +1,7 @@
 # Allocation transaction admission implementation plan
 
 - **Date** 2026-12-12
-- **Status** Accepted, awaiting implementation
+- **Status** Implemented ([#171](https://github.com/the-sarge/turn/issues/171))
 - **Track** 1 of 4 in the [December architecture deepening program](2026-12-12-architecture-deepening-program.md)
 - **Depends on** Nothing
 - **Related** [Registry](2026-08-17-transaction-registry-plan.md), [lifecycle](2026-08-17-allocation-lifecycle-plan.md), [construction](2026-08-19-udpconn-construction-crossing-plan.md), [activation](2026-08-20-allocation-publication-activation-plan.md), [response authentication](2026-10-18-turn-response-authentication.md)
@@ -42,7 +42,7 @@ Distinguish an admission refusal and the registry's abort result from actual sen
 
 | Slice | Disposition | Delivers | Blocked by | Removes temporary seam |
 | --- | --- | --- | --- | --- |
-| T1.S1 | New | Refuse new waits when an Allocation seals | None | None |
+| T1.S1 | Complete | Refuse new waits when an Allocation seals | None | None |
 
 ## Implementation Slices
 
@@ -97,10 +97,10 @@ Distinguish an admission refusal and the registry's abort result from actual sen
 
 ## Acceptance Criteria
 
-- [ ] A sealed Allocation admits no new waited transaction. The delayed worker emits zero requests for that transaction and joins without waiting for its retry schedule.
-- [ ] Admission before seal retains single retirement and prevents rearm after abort. A genuine send failure retains its existing result.
-- [ ] Sealed refusal or abort reports the finalized close outcome without a new retry, eviction or maintenance failure. Self-seal, caller joins, waiter cancellation and Release order remain intact.
-- [ ] Initial Allocate and one Release transaction per seal remain separate. A later Allocation can work while an old delayed wait stays refused. The adapter grants no destination authority.
+- [x] A sealed Allocation admits no new waited transaction. The delayed worker emits zero requests for that transaction and joins without waiting for its retry schedule.
+- [x] Admission before seal retains single retirement and prevents rearm after abort. A genuine send failure retains its existing result.
+- [x] Sealed refusal or abort reports the finalized close outcome without a new retry, eviction or maintenance failure. Self-seal, caller joins, waiter cancellation and Release order remain intact.
+- [x] Initial Allocate and one Release transaction per seal remain separate. A later Allocation can work while an old delayed wait stays refused. The adapter grants no destination authority.
 
 ## Validation Gates
 

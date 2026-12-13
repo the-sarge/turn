@@ -159,7 +159,7 @@ func TestHandleInboundAdmitsOnlyServer(t *testing.T) {
 
 		waited := make(chan *stun.Message, 1)
 		go func() {
-			result, _ := c.transactions.Perform(req, stun.NewShortTermIntegrity(testPassword))
+			result, _ := c.transactions.Perform(req, stun.NewShortTermIntegrity(testPassword), nil)
 			waited <- result
 		}()
 		awaitWrite(t, conn, 1)
@@ -415,7 +415,7 @@ func TestClientCloseIsAnAbortCutNotATerminalState(t *testing.T) {
 	}
 	resultCh := make(chan outcome, 1)
 	go func() {
-		result, err := cl.transactions.Perform(request, stun.NewShortTermIntegrity(testPassword))
+		result, err := cl.transactions.Perform(request, stun.NewShortTermIntegrity(testPassword), nil)
 		resultCh <- outcome{result: result, err: err}
 	}()
 	awaitWrite(t, conn, 1)
@@ -438,7 +438,7 @@ func TestClientCloseWinsBlockedInitialSendWithoutRearm(t *testing.T) {
 
 	resultCh := make(chan error, 1)
 	go func() {
-		_, err := cl.transactions.Perform(request, stun.NewShortTermIntegrity(testPassword))
+		_, err := cl.transactions.Perform(request, stun.NewShortTermIntegrity(testPassword), nil)
 		resultCh <- err
 	}()
 	select {

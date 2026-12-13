@@ -1,10 +1,10 @@
 # Architecture deepening program — 2026-12-12
 
-**Status** Accepted, awaiting implementation. Four independent changes, one intended pull request each.
+**Status** Implementation underway. Four independent changes, one intended pull request each.
 
 ## What this is
 
-The two client changes address delayed work during shutdown and permission replacement during concurrent preparation. Two independent test changes protect what the suite can establish. Each linked plan owns its current contract, including the single numbered slice, evidence and stop conditions. GitHub and OmniFocus own live readiness and links. Pending issue links below are resolved through the program tracker after publication.
+The two client changes address delayed work during shutdown and permission replacement during concurrent preparation. Two independent test changes protect what the suite can establish. Each linked plan owns its current contract, including the single numbered slice, evidence and stop conditions. GitHub and OmniFocus own live readiness and links. The [program tracker (#178)](https://github.com/the-sarge/turn/issues/178) lists each track and child.
 
 ## Outcomes that require no implementation
 
@@ -16,14 +16,14 @@ Retain [prepared-only writes](2026-08-15-prepared-only-writes.md), [permission o
 
 ## Tracks, dependencies, and frontier
 
-| Track | Plan | Parent issue | Slice | Blocked by | Size | Initial status |
+| Track | Plan | Parent issue | Slice | Blocked by | Size | Status |
 | --- | --- | --- | --- | --- | --- | --- |
-| T1 | [Allocation transaction admission](2026-12-12-allocation-transaction-admission-plan.md) | Pending | T1.S1 | None | 1 PR | Frontier |
+| T1 | [Allocation transaction admission](2026-12-12-allocation-transaction-admission-plan.md) | [#170](https://github.com/the-sarge/turn/issues/170) | [T1.S1 (#171)](https://github.com/the-sarge/turn/issues/171) | None | 1 PR | Complete |
 | T2 | [Permission membership](2026-12-12-permission-membership-plan.md) | Pending | T2.S1 | None | 1 PR | Frontier |
 | T3 | [Request observation](2026-12-12-request-observation-plan.md) | Pending | T3.S1 | None | 1 PR | Frontier |
 | T4 | [Allocation expiry in turntest](2026-12-12-turntest-allocation-expiry-plan.md) | Pending | T4.S1 | None | 1 PR | Frontier |
 
-There are no cross-track blocking edges. Start with T1, then T2. Landing them in this order reduces conflicts in `internal/client/udp_conn.go` and lets the membership change preserve the new shutdown disposition. Each can land alone. T3 and T4 can run in parallel with each other and either client change. If working serially, take T3 before T4 because an assertion already checked the wrong write. Neither verification aid blocks a client change.
+There are no cross-track blocking edges. T2 must preserve the shutdown disposition in `internal/client/udp_conn.go`. Neither verification aid blocks a client change.
 
 ## Rules that bind every track
 

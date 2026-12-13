@@ -177,7 +177,8 @@ func TestUDPConnPositiveRefreshKeepsInitialCadence(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	assert.Equal(t, 500*time.Millisecond, conn.refreshAllocTimer.interval)
-	require.NoError(t, conn.refreshAllocation(time.Second))
+	_, refreshErr := conn.refreshAllocation(time.Second)
+	require.NoError(t, refreshErr)
 	assert.Equal(t, updatedLifetime, conn.lifetime())
 	assert.Equal(t, 500*time.Millisecond, conn.refreshAllocTimer.interval,
 		"a later positive grant must not reschedule the initial cadence")
@@ -198,7 +199,8 @@ func TestUDPConnZeroRefreshReturnsTerminalBeforeStoring(t *testing.T) {
 	conn := newUDPConn(config, func() {})
 	t.Cleanup(func() { _ = conn.Close() })
 
-	require.ErrorIs(t, conn.refreshAllocation(initialLifetime), errZeroRemainingLifetime)
+	_, refreshErr := conn.refreshAllocation(initialLifetime)
+	require.ErrorIs(t, refreshErr, errZeroRemainingLifetime)
 	assert.Equal(t, initialLifetime, conn.lifetime())
 }
 
@@ -519,8 +521,10 @@ func TestPermissionAndBindingRequestShapes(t *testing.T) {
 	conn := newTestConn(t, script)
 	bound = requireBinding(t, conn.bindingMgr, peerA)
 
-	require.NoError(t, conn.CreatePermissions(peerA, peerB))
-	require.NoError(t, conn.bind(bound))
+	_, permErr := conn.CreatePermissions(peerA, peerB)
+	require.NoError(t, permErr)
+	_, bindErr := conn.bind(bound)
+	require.NoError(t, bindErr)
 }
 
 func channelBindStaleNonceResponse() *stun.Message {
@@ -667,7 +671,7 @@ func TestUDPConnBind(t *testing.T) {
 
 			nonceT0 := conn.nonce()
 
-			err := conn.bind(bound)
+			_, err := conn.bind(bound)
 			if tt.expectErr == nil {
 				require.NoError(t, err)
 			} else {
@@ -1009,7 +1013,7 @@ func TestUDPConnBindTransactionFailureRetainsChannelNumber(t *testing.T) {
 	// A failed bind attempt should not remove the binding: the same peer keeps
 	// its channel number, and a write (which fails, unprepared) does not
 	// disturb it.
-	err := conn.bind(bound)
+	_, err := conn.bind(bound)
 	require.ErrorIs(t, err, errFake)
 
 	_, err = conn.WriteTo([]byte("hi"), addr)
@@ -1100,7 +1104,7 @@ func TestCreatePermissions(t *testing.T) {
 		}
 		conn := newTestConn(t, script)
 		addr := netip.MustParseAddrPort("5.6.7.8:12345")
-		err := conn.CreatePermissions(addr)
+		_, err := conn.CreatePermissions(addr)
 		require.NoError(t, err)
 		assert.True(t, called)
 	})
@@ -1121,7 +1125,7 @@ func TestCreatePermissions(t *testing.T) {
 		}
 		conn := newTestConn(t, script)
 		addr := netip.MustParseAddrPort("5.6.7.8:12345")
-		err := conn.CreatePermissions(addr)
+		_, err := conn.CreatePermissions(addr)
 		var turnErr *stun.TurnError
 		require.Error(t, err)
 		require.ErrorAs(t, err, &turnErr, "should return a TurnError")

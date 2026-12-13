@@ -57,7 +57,7 @@ type UDPConn struct {
 	// Package-crossing operations are immutable production/mock adapters. They
 	// do not own or mutate Allocation lifecycle state.
 	writeTo            func(data []byte) (int, error)
-	performTransaction func(msg *stun.Message) (*stun.Message, error)
+	performTransaction func(msg *stun.Message) (response *stun.Message, sealed bool, err error)
 	startTransaction   func(msg *stun.Message) error
 	onDeallocated      func()
 	abortTransactions  func()
@@ -107,9 +107,10 @@ func newUDPConn(config *AllocationConfig, abortTransactions func()) *UDPConn {
 		panic("client: missing abort capability") //nolint:forbidigo // Programmer-invalid internal construction.
 	}
 
+	closeCh := make(chan struct{})
+	perform := config.PerformTransaction
 	conn := &UDPConn{
 		writeTo:                config.WriteTo,
-		performTransaction:     config.PerformTransaction,
 		startTransaction:       config.StartTransaction,
 		onDeallocated:          config.OnDeallocated,
 		abortTransactions:      abortTransactions,
@@ -121,8 +122,24 @@ func newUDPConn(config *AllocationConfig, abortTransactions func()) *UDPConn {
 		_lifetime:              config.Lifetime,
 		bindingMgr:             newBindingManager(),
 		readCh:                 make(chan *inboundData, maxReadQueueSize),
-		closeCh:                make(chan struct{}),
+		closeCh:                closeCh,
 		bindingRefreshInterval: defaultBindingRefreshInterval,
+	}
+
+	// Capture this Allocation's signal and immutable adapter before activation.
+	// Keep seal disposition separate from the cause, which may itself wrap
+	// a retryable error or a failed Release.
+	conn.performTransaction = func(msg *stun.Message) (*stun.Message, bool, error) {
+		res, err := perform(msg, closeCh)
+		if err == errWaitInterrupted { //nolint:errorlint // Only this private registry result, never a matching socket error.
+			if conn.isClosed() {
+				return nil, true, conn.closedErr()
+			}
+
+			return nil, false, errTransactionClosed
+		}
+
+		return res, false, err
 	}
 
 	if config.BindingRefreshInterval != 0 {
@@ -215,7 +232,7 @@ func (c *UDPConn) ReadFrom(p []byte) (int, netip.AddrPort, error) {
 	}
 }
 
-func (c *UDPConn) createPermission(addr netip.AddrPort) error {
+func (c *UDPConn) createPermission(addr netip.AddrPort) (sealed bool, err error) {
 	return c.CreatePermissions(addr)
 }
 
@@ -330,9 +347,10 @@ func (c *UDPConn) startPermissionAttempt(perm *permission, peer netip.AddrPort) 
 
 				break
 			}
-			err = c.createPermission(peer)
-			deleteOnFailure = err != nil
-			if !errors.Is(err, errTryAgain) {
+			var sealed bool
+			sealed, err = c.createPermission(peer)
+			deleteOnFailure = !sealed && err != nil
+			if sealed || !errors.Is(err, errTryAgain) {
 				break
 			}
 		}
@@ -605,7 +623,7 @@ func peerAddress(addr netip.AddrPort) proto.PeerAddress {
 
 // CreatePermissions Issues a CreatePermission request for the supplied addresses
 // as described in https://datatracker.ietf.org/doc/html/rfc5766#section-9
-func (c *UDPConn) CreatePermissions(addrs ...netip.AddrPort) error {
+func (c *UDPConn) CreatePermissions(addrs ...netip.AddrPort) (sealed bool, err error) {
 	setters := []stun.Setter{
 		stun.TransactionID,
 		stun.NewType(stun.MethodCreatePermission, stun.ClassRequest),
@@ -624,12 +642,15 @@ func (c *UDPConn) CreatePermissions(addrs ...netip.AddrPort) error {
 
 	msg, err := stun.Build(setters...)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	res, err := c.performTransaction(msg)
+	res, sealed, err := c.performTransaction(msg)
+	if sealed {
+		return true, err
+	}
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if res.Type.Class == stun.ClassErrorResponse {
@@ -638,7 +659,7 @@ func (c *UDPConn) CreatePermissions(addrs ...netip.AddrPort) error {
 			if code.Code == stun.CodeStaleNonce {
 				c.setNonceFromMsg(res)
 
-				return errTryAgain
+				return false, errTryAgain
 			}
 
 			turnError := &stun.TurnError{
@@ -646,13 +667,13 @@ func (c *UDPConn) CreatePermissions(addrs ...netip.AddrPort) error {
 				ErrorCodeAttr:   code,
 			}
 
-			return turnError
+			return false, turnError
 		}
 
-		return fmt.Errorf("%s", res.Type)
+		return false, fmt.Errorf("%s", res.Type)
 	}
 
-	return nil
+	return false, nil
 }
 
 // enqueueInbound copies one relayed datagram into the bounded read queue. The
@@ -727,7 +748,12 @@ func (c *UDPConn) bindChannel(
 			// the seal.
 			return c.closedErr()
 		}
-		if err = c.bind(bound); !errors.Is(err, errTryAgain) {
+		var sealed bool
+		sealed, err = c.bind(bound)
+		if sealed {
+			return err
+		}
+		if !errors.Is(err, errTryAgain) {
 			break
 		}
 	}
@@ -821,7 +847,7 @@ func (c *UDPConn) closeAfterChannelBindBadRequest(bindErr error) {
 	c.startClose(fmt.Errorf("%w: %w", ErrChannelBindFailed, bindErr))
 }
 
-func (c *UDPConn) bind(bound *binding) error {
+func (c *UDPConn) bind(bound *binding) (sealed bool, err error) {
 	setters := []stun.Setter{
 		stun.TransactionID,
 		stun.NewType(stun.MethodChannelBind, stun.ClassRequest),
@@ -836,19 +862,22 @@ func (c *UDPConn) bind(bound *binding) error {
 
 	msg, err := stun.Build(setters...)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	res, err := c.performTransaction(msg)
+	res, sealed, err := c.performTransaction(msg)
+	if sealed {
+		return true, err
+	}
 	if err != nil {
-		return fmt.Errorf("%w: %w", errChannelBindTransactionFailed, err)
+		return false, fmt.Errorf("%w: %w", errChannelBindTransactionFailed, err)
 	}
 	if res.Type.Class == stun.ClassErrorResponse {
-		return c.handleChannelBindErrorResponse(res)
+		return false, c.handleChannelBindErrorResponse(res)
 	}
 
 	// Success.
-	return nil
+	return false, nil
 }
 
 func (c *UDPConn) handleChannelBindErrorResponse(res *stun.Message) error {
