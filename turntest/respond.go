@@ -408,8 +408,8 @@ func (s *Server) bindChannel(key string, number uint16, peer netip.AddrPort) boo
 	return true
 }
 
-// handleChannelData forwards one client ChannelData datagram to the bound
-// peer; data on an unbound or expired channel is dropped.
+// handleChannelData forwards client datagrams only through a live allocation
+// with a live channel binding for the requested number.
 func (s *Server) handleChannelData(pkt []byte, from net.Addr) {
 	chData := &proto.ChannelData{Raw: pkt}
 	if err := chData.Decode(); err != nil {

@@ -324,9 +324,9 @@ func (s *Server) relayLoop(alloc *allocationState) {
 	}
 }
 
-// forwardFromPeer drops peer datagrams without a live permission. Permitted
-// datagrams reach the client as ChannelData when the peer has a live channel
-// binding, or as a Data indication otherwise.
+// forwardFromPeer requires the reader's allocation to be current and live
+// and the peer to have a live permission. It sends ChannelData for a live
+// binding and a Data indication otherwise.
 func (s *Server) forwardFromPeer(alloc *allocationState, data []byte, peerAddr net.Addr) {
 	peerUDP, ok := peerAddr.(*net.UDPAddr)
 	if !ok {
