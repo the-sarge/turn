@@ -136,8 +136,8 @@ func (r *TransactionRegistry) begin(
 	}
 
 	r.mutex.Lock()
-	// The open sample admits the wait. If seal follows that sample,
-	// AbortCurrent must wait for insertion before taking its snapshot.
+	// The open sample admits an otherwise eligible wait. If seal follows
+	// that sample, AbortCurrent must wait for insertion before its snapshot.
 	select {
 	case <-sealed:
 		r.mutex.Unlock()
