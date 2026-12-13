@@ -18,7 +18,7 @@ type AllocationConfig struct {
 	// WriteTo sends data to the configured server on the client's base socket.
 	WriteTo func(data []byte) (int, error)
 	// PerformTransaction runs a STUN transaction against the configured server.
-	PerformTransaction func(msg *stun.Message) (*stun.Message, error)
+	PerformTransaction func(msg *stun.Message, sealed <-chan struct{}) (*stun.Message, error)
 	// StartTransaction starts a fire-and-forget STUN transaction against the configured server.
 	StartTransaction func(msg *stun.Message) error
 	// OnDeallocated is called once de-allocation is complete.
@@ -62,15 +62,18 @@ func (c *UDPConn) buildRefresh(lifetime time.Duration) (*stun.Message, error) {
 	return msg, nil
 }
 
-func (c *UDPConn) refreshAllocation(lifetime time.Duration) error {
+func (c *UDPConn) refreshAllocation(lifetime time.Duration) (sealed bool, err error) {
 	msg, err := c.buildRefresh(lifetime)
 	if err != nil {
-		return err
+		return false, err
 	}
 
-	res, err := c.performTransaction(msg)
+	res, sealed, err := c.performTransaction(msg)
+	if sealed {
+		return true, err
+	}
 	if err != nil {
-		return fmt.Errorf("%w: %w", errFailedToRefreshAllocation, err)
+		return false, fmt.Errorf("%w: %w", errFailedToRefreshAllocation, err)
 	}
 	if res.Type.Class == stun.ClassErrorResponse {
 		var code stun.ErrorCodeAttribute
@@ -78,32 +81,32 @@ func (c *UDPConn) refreshAllocation(lifetime time.Duration) error {
 			if code.Code == stun.CodeStaleNonce {
 				c.setNonceFromMsg(res)
 
-				return errTryAgain
+				return false, errTryAgain
 			}
 
 			// A well-formed non-438 error response is a permanent refresh
 			// rejection: surface it as a typed value.
-			return &stun.TurnError{
+			return false, &stun.TurnError{
 				StunMessageType: res.Type,
 				ErrorCodeAttr:   code,
 			}
 		}
 
-		return fmt.Errorf("%s", res.Type)
+		return false, fmt.Errorf("%s", res.Type)
 	}
 
 	// Getting lifetime from response
 	var updatedLifetime proto.Lifetime
 	if err := updatedLifetime.GetFrom(res); err != nil {
-		return fmt.Errorf("%w: %w", errFailedToGetLifetime, err)
+		return false, fmt.Errorf("%w: %w", errFailedToGetLifetime, err)
 	}
 	if updatedLifetime.Duration == 0 {
-		return errZeroRemainingLifetime
+		return false, errZeroRemainingLifetime
 	}
 
 	c.setLifetime(updatedLifetime.Duration)
 
-	return nil
+	return false, nil
 }
 
 func (c *UDPConn) emitRelease() error {
@@ -119,16 +122,12 @@ func (c *UDPConn) emitRelease() error {
 	return nil
 }
 
-func (c *UDPConn) refreshPermissions() error {
+func (c *UDPConn) refreshPermissions() (sealed bool, err error) {
 	addrs := c.permMap.addrs()
 	if len(addrs) == 0 {
-		return nil
+		return false, nil
 	}
-	if err := c.CreatePermissions(addrs...); err != nil {
-		return err
-	}
-
-	return nil
+	return c.CreatePermissions(addrs...)
 }
 
 func (c *UDPConn) onRefreshTimers(id int) {
@@ -152,7 +151,11 @@ func (c *UDPConn) refreshAllocationWithRetries() {
 	// Limit the max retries on errTryAgain to 3
 	// when stale nonce returns, sencond retry should succeed
 	for range maxRetryAttempts {
-		err = c.refreshAllocation(lifetime)
+		var sealed bool
+		sealed, err = c.refreshAllocation(lifetime)
+		if sealed {
+			return
+		}
 		if !errors.Is(err, errTryAgain) {
 			break
 		}
@@ -168,7 +171,11 @@ func (c *UDPConn) refreshAllocationWithRetries() {
 func (c *UDPConn) refreshPermissionsWithRetries() {
 	var err error
 	for range maxRetryAttempts {
-		err = c.refreshPermissions()
+		var sealed bool
+		sealed, err = c.refreshPermissions()
+		if sealed {
+			return
+		}
 		if !errors.Is(err, errTryAgain) {
 			break
 		}

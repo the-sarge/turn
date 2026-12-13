@@ -28,6 +28,7 @@ var (
 
 var (
 	errTryAgain                      = errors.New("try again")
+	errWaitInterrupted               = fmt.Errorf("transaction wait interrupted: %w", net.ErrClosed)
 	errTransactionClosed             = fmt.Errorf("transaction closed: %w", net.ErrClosed)
 	errTransactionAlreadyExists      = errors.New("transaction ID is already live")
 	errResponseIntegrityRequired     = errors.New("turn: response integrity key is required")

@@ -213,7 +213,9 @@ func TestDeletedSurfaceDoesNotResolve(t *testing.T) {
 
 	performTransaction, ok := allocationConfig.FieldByName("PerformTransaction")
 	require.True(t, ok)
-	assert.Equal(t, 1, performTransaction.Type.NumIn(), "waited Allocation transactions accept one message")
+	require.Equal(t, 2, performTransaction.Type.NumIn())
+	assert.Equal(t, reflect.TypeFor[*stun.Message](), performTransaction.Type.In(0))
+	assert.Equal(t, reflect.TypeFor[<-chan struct{}](), performTransaction.Type.In(1))
 
 	startTransaction, ok := allocationConfig.FieldByName("StartTransaction")
 	require.True(t, ok)
