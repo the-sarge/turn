@@ -157,6 +157,50 @@ func (harness *prepareHarness) lastWrite() []byte {
 	return harness.script.lastWrite()
 }
 
+// Check the actual refresh request, since a ChannelBind can also renew a
+// permission and mask missing membership. No other transaction is active.
+func requirePermissionRefresh(t *testing.T, h *prepareHarness) {
+	t.Helper()
+
+	unbound := netip.MustParseAddrPort("192.0.2.10:1111")
+	require.NoError(t, h.conn.awaitPermission(t.Context(), unbound))
+
+	// Pause the elected caller just before worker registration.
+	pending := netip.MustParseAddrPort("192.0.2.11:2222")
+	perm, attempt, fresh := h.conn.permMap.beginOrJoin(pending)
+	require.True(t, fresh)
+
+	perform := h.script.performTransaction
+	var refresh *stun.Message
+	h.script.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
+		refresh = msg
+
+		return perform(msg)
+	}
+	sealed, err := h.conn.refreshPermissions()
+	h.script.performTransaction = perform
+	require.NoError(t, err)
+	require.False(t, sealed)
+	require.NotNil(t, refresh)
+	require.Equal(t, stun.NewType(stun.MethodCreatePermission, stun.ClassRequest), refresh.Type)
+
+	var ips []string
+	require.NoError(t, refresh.ForEach(stun.AttrXORPeerAddress, func(msg *stun.Message) error {
+		var peer proto.PeerAddress
+		if err := peer.GetFrom(msg); err != nil {
+			return err
+		}
+		ips = append(ips, peer.IP.String())
+
+		return nil
+	}))
+	assert.ElementsMatch(t, []string{h.peer.Addr().String(), unbound.Addr().String(), pending.Addr().String()}, ips)
+
+	h.conn.runPermissionAttempt(perm, pending)
+	<-attempt.done
+	require.NoError(t, attempt.result())
+}
+
 func fillBindingManager(t *testing.T, mgr *bindingManager) {
 	t.Helper()
 
@@ -300,7 +344,9 @@ func TestPreparePeer(t *testing.T) {
 			first := harness.startWaiter(context.Background())
 			requirePrepareWaiting(t, first, 1)
 			require.Equal(t, int32(1), harness.permCount.Load())
-			failedPerm := harness.conn.permMap.getOrCreate(harness.peer)
+			failedPerm, joined, fresh := harness.conn.permMap.beginOrJoin(harness.peer)
+			require.False(t, fresh)
+			require.NotNil(t, joined)
 			second := harness.startWaiter(context.Background())
 			requirePrepareWaiting(t, second, 1)
 			harness.permGate.release()
@@ -312,21 +358,42 @@ func TestPreparePeer(t *testing.T) {
 			}
 			assert.Equal(t, int32(1), harness.permCount.Load(), "failed attempt is shared")
 			assert.Empty(t, harness.conn.permMap.addrs(), "final failure deletes membership before waking waiters")
-			nextPerm := harness.conn.permMap.getOrCreate(harness.peer)
-			assert.NotSame(t, failedPerm, nextPerm, "the next attempt has fresh permission identity")
 
 			harness.failPerms.Store(false)
 			require.NoError(t, harness.conn.PreparePeer(context.Background(), harness.peer))
-			assert.Equal(t, int32(2), harness.permCount.Load(), "the next caller starts a fresh permission")
+			nextPerm, ready, fresh := harness.conn.permMap.beginOrJoin(harness.peer)
+			require.False(t, fresh)
+			require.Nil(t, ready)
+			assert.NotSame(t, failedPerm, nextPerm, "the next attempt has fresh permission identity")
+
+			<-joined.done
+			var original *stun.TurnError
+			require.ErrorAs(t, joined.result(), &original)
+			assert.Equal(t, stun.CodeForbidden, original.ErrorCodeAttr.Code)
+			require.NoError(t, harness.conn.PreparePeer(t.Context(), harness.peer))
+			assert.Equal(t, int32(2), harness.permCount.Load(), "only one new attempt, even after repeat preparation")
+			requirePermissionRefresh(t, harness)
 		})
+	})
+
+	t.Run("exhausted stale nonce retries retire the permission", func(t *testing.T) {
+		harness := newPrepareHarness(t, false)
+		perform := harness.script.performTransaction
+		harness.script.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
+			harness.staleNonce.Store(true)
+
+			return perform(msg)
+		}
+		require.ErrorIs(t, harness.conn.PreparePeer(t.Context(), harness.peer), errTryAgain)
+		assert.Equal(t, int32(maxRetryAttempts), harness.permCount.Load())
+		assert.Empty(t, harness.conn.permMap.addrs())
 	})
 
 	t.Run("closing before worker registration resolves joined waiters", func(t *testing.T) {
 		harness := newPrepareHarness(t, false)
-		perm := harness.conn.permMap.getOrCreate(harness.peer)
-		attempt, fresh := perm.beginOrJoin()
+		perm, attempt, fresh := harness.conn.permMap.beginOrJoin(harness.peer)
 		require.True(t, fresh)
-		joined, fresh := perm.beginOrJoin()
+		_, joined, fresh := harness.conn.permMap.beginOrJoin(harness.peer)
 		assert.Equal(t, attempt, joined)
 		assert.False(t, fresh)
 
@@ -335,11 +402,11 @@ func TestPreparePeer(t *testing.T) {
 		select {
 		case <-attempt.done:
 		case <-time.After(2 * time.Second):
-			assert.Fail(t, "joined permission waiters did not wake after registration failed")
+			require.FailNow(t, "joined permission waiters did not wake after registration failed")
 		}
-		permitted, err := perm.readiness()
-		assert.False(t, permitted)
-		assert.ErrorIs(t, err, net.ErrClosed)
+		err := attempt.result()
+		require.ErrorIs(t, err, net.ErrClosed)
+		assert.Equal(t, []netip.AddrPort{harness.peer}, harness.conn.permMap.addrs())
 	})
 
 	t.Run("capacity exhaustion follows permission and starts no ChannelBind", func(t *testing.T) {
@@ -793,8 +860,7 @@ func TestPreparePeer(t *testing.T) {
 		// where it observes the seal; the result it records for any waiter that
 		// joined the attempt must carry the recorded terminal cause, not bare
 		// net.ErrClosed.
-		perm := harness.conn.permMap.getOrCreate(harness.peer)
-		attempt, fresh := perm.beginOrJoin()
+		perm, attempt, fresh := harness.conn.permMap.beginOrJoin(harness.peer)
 		require.True(t, fresh)
 		require.True(t, harness.conn.startPermissionAttempt(perm, harness.peer))
 		assert.Eventually(t, func() bool {
@@ -806,11 +872,10 @@ func TestPreparePeer(t *testing.T) {
 		select {
 		case <-attempt.done:
 		case <-time.After(5 * time.Second):
-			assert.Fail(t, "permission attempt did not finish after the seal")
+			require.FailNow(t, "permission attempt did not finish after the seal")
 		}
 
-		permitted, err := perm.readiness()
-		assert.False(t, permitted)
+		err := attempt.result()
 		require.ErrorIs(t, err, net.ErrClosed)
 		require.ErrorIs(t, err, errFake,
 			"an in-flight attempt finishing after the seal must record the terminal cause")

@@ -8,12 +8,13 @@ import (
 	"sync"
 )
 
+// A permission has one attempt for its entire membership. A retry after
+// final failure needs a new entry, never a restart on a retained pointer.
 type permission struct {
-	addr      netip.AddrPort
-	mu        sync.Mutex
-	permitted bool
-	attempt   *permissionAttempt
-	result    error
+	addr     netip.AddrPort
+	mu       sync.Mutex
+	attempt  permissionAttempt
+	resolved bool
 }
 
 // permissionAttempt owns one generation's immutable completion result. A read
@@ -27,48 +28,30 @@ func (a *permissionAttempt) result() error {
 	return a.err
 }
 
-// beginOrJoin returns the current attempt handle. The caller that receives
-// fresh=true owns running and resolving the attempt. A nil handle means the
-// permission became ready before this caller could start work.
-func (p *permission) beginOrJoin() (attempt *permissionAttempt, fresh bool) {
+// join returns nil only for a permitted peer. A seal can leave a failed
+// member in the map, in which case callers share its completed result.
+func (p *permission) join() *permissionAttempt {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.permitted {
-		return nil, false
-	}
-	if p.attempt != nil {
-		return p.attempt, false
+	if p.resolved && p.attempt.err == nil {
+		return nil
 	}
 
-	p.attempt = &permissionAttempt{done: make(chan struct{})}
-	p.result = nil
-
-	return p.attempt, true
+	return &p.attempt
 }
 
-// resolve publishes one attempt result before waking every joined caller.
+// resolve publishes the immutable result before waking every joined caller.
 func (p *permission) resolve(err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.attempt == nil {
+	if p.resolved {
 		return
 	}
-	attempt := p.attempt
-	p.attempt = nil
-	p.result = err
-	p.permitted = err == nil
-	attempt.err = err
-	close(attempt.done)
-}
-
-// readiness reports the durable permitted fact and the last attempt result.
-func (p *permission) readiness() (permitted bool, err error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	return p.permitted, p.result
+	p.resolved = true
+	p.attempt.err = err
+	close(p.attempt.done)
 }
 
 // Thread-safe permission map. TURN permissions are per peer IP, so the map is
@@ -79,27 +62,32 @@ type permissionMap struct {
 	mutex   sync.RWMutex
 }
 
-// getOrCreate returns the existing permission for addr, or creates one, so
-// that concurrent callers for the same peer share a single permission.
-func (m *permissionMap) getOrCreate(addr netip.AddrPort) *permission {
+// beginOrJoin elects a runner only when inserting a new member. Selection
+// and join are indivisible with respect to removal. Lock membership before
+// permission state and release both before worker admission or waiting.
+func (m *permissionMap) beginOrJoin(addr netip.AddrPort) (perm *permission, attempt *permissionAttempt, fresh bool) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
 	key := addr.Addr()
-	if p, ok := m.permMap[key]; ok {
-		return p
+	if p := m.permMap[key]; p != nil {
+		return p, p.join(), false
 	}
 
-	p := &permission{addr: addr}
+	p := &permission{addr: addr, attempt: permissionAttempt{done: make(chan struct{})}}
 	m.permMap[key] = p
 
-	return p
+	return p, &p.attempt, true
 }
 
-func (m *permissionMap) delete(addr netip.AddrPort) {
+func (m *permissionMap) remove(p *permission) {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
-	delete(m.permMap, addr.Addr())
+
+	key := p.addr.Addr()
+	if m.permMap[key] == p {
+		delete(m.permMap, key)
+	}
 }
 
 func (m *permissionMap) addrs() []netip.AddrPort {
