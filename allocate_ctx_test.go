@@ -210,7 +210,7 @@ func TestAllocateRequestWireShape(t *testing.T) {
 			case outcome := <-result:
 				require.NoError(t, outcome.err)
 				require.NotNil(t, outcome.alloc)
-				require.NoError(t, requests.finish())
+				assert.NoError(t, requests.finish())
 				require.NoError(t, outcome.alloc.Close())
 			case <-time.After(2 * time.Second):
 				require.Fail(t, "Allocate did not return after the success response")
@@ -293,7 +293,7 @@ func TestAllocateRejectsConcurrentCallerWithoutNetworkOutput(t *testing.T) {
 	requests.awaitAllocate(t, false)
 	retryResult := startObservedAllocate(cl, context.Background())
 	retry := completeObservedAllocate(t, cl, requests, retryResult)
-	require.NoError(t, requests.finish())
+	assert.NoError(t, requests.finish())
 	require.NoError(t, retry.Close())
 }
 
@@ -315,7 +315,7 @@ func TestAllocateRejectsLiveAllocationAndAllowsAllocateAfterClose(t *testing.T) 
 	requireRefreshLifetime(t, requests.await(t, stun.MethodRefresh).raw, 0)
 	retryResult := startObservedAllocate(cl, context.Background())
 	retry := completeObservedAllocate(t, cl, requests, retryResult)
-	require.NoError(t, requests.finish())
+	assert.NoError(t, requests.finish())
 	require.NoError(t, retry.Close())
 }
 
@@ -460,7 +460,7 @@ func TestAllocateContext(t *testing.T) {
 		select {
 		case res := <-result:
 			require.NoError(t, res.err, "a published success must win over cancellation")
-			require.NoError(t, requests.finish())
+			assert.NoError(t, requests.finish())
 			assert.NotNil(t, res.alloc)
 			if res.alloc != nil {
 				assert.Equal(t, netip.MustParseAddrPort("127.0.0.1:40000"), res.alloc.RelayedAddr())
@@ -611,7 +611,7 @@ func TestAllocateCancelVsClientClose(t *testing.T) {
 
 	retryResult := startObservedAllocate(cl, context.Background())
 	retry := completeObservedAllocate(t, cl, requests, retryResult)
-	require.NoError(t, requests.finish())
+	assert.NoError(t, requests.finish())
 	require.NoError(t, retry.Close())
 }
 
