@@ -1,7 +1,7 @@
 # Request observation implementation plan
 
 - **Date** 2026-12-12
-- **Status** Accepted, awaiting implementation
+- **Status** Implemented in [T3.S1 (#175)](https://github.com/the-sarge/turn/issues/175)
 - **Track** 3 of 4 in the [December architecture deepening program](2026-12-12-architecture-deepening-program.md)
 - **Depends on** Nothing
 - **Related** [Server-bound transport](2026-08-19-server-bound-transport-plan.md), [Allocate exchange](2026-08-19-allocate-exchange-plan.md), [activation](2026-08-20-allocation-publication-activation-plan.md), [response authentication](2026-10-18-turn-response-authentication.md)
@@ -42,7 +42,7 @@ Carry the same history from anonymous to authenticated Allocate, through CreateP
 
 | Slice | Disposition | Delivers | Blocked by | Removes temporary seam |
 | --- | --- | --- | --- | --- |
-| T3.S1 | New | Match each TURN request to its own recorded destination | None | None |
+| T3.S1 | Complete | Match each TURN request to its own recorded destination | None | None |
 
 ## Implementation Slices
 
@@ -87,10 +87,10 @@ Carry the same history from anonymous to authenticated Allocate, through CreateP
 
 ## Acceptance Criteria
 
-- [ ] The authenticated Allocate assertion uses the destination of the record that supplied its bytes, including after an anonymous retry.
-- [ ] The scripted exchanges select in recorded order, skip only unchanged known repeats and expose malformed or unexpected records. The final check includes the unread suffix through the existing completion snapshot without waiting for later traffic. A prior Release retry cannot stand in for either stage of a later Allocate.
-- [ ] Recording completion, independent byte copies, raw admission and write counts, gate behavior, request bytes, nonce, lifetime and full-trace distinct Release evidence survive.
-- [ ] The change stays in root tests.
+- [x] The authenticated Allocate assertion uses the destination of the record that supplied its bytes, including after an anonymous retry.
+- [x] The scripted exchanges select in recorded order, skip only unchanged known repeats and expose malformed or unexpected records. The final check includes the unread suffix through the existing completion snapshot without waiting for later traffic. A prior Release retry cannot stand in for either stage of a later Allocate.
+- [x] Recording completion, independent byte copies, raw admission and write counts, gate behavior, request bytes, nonce, lifetime and full-trace distinct Release evidence survive.
+- [x] The change stays in root tests.
 
 ## Validation Gates
 

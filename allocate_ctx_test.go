@@ -53,31 +53,41 @@ func allocateErrorResponse(t *testing.T, req []byte, code stun.ErrorCode) []byte
 	return msg.Raw
 }
 
-// awaitAuthRequest feeds the 401 challenge for the first request and waits
-// for the authenticated Allocate request that follows it, returning its raw
-// datagram. Retransmits of the unauthenticated request share its transaction
-// ID and are skipped.
-func awaitAuthRequest(t *testing.T, cl *Client, conn *observerConn) []byte {
+func (r *requestReader) awaitAllocate(t *testing.T, authenticated bool) recordedWrite {
 	t.Helper()
 
-	first := awaitWrite(t, conn, 1)
-	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, first), testServerNetAddr()))
+	w := r.await(t, stun.MethodAllocate)
+	msg := &stun.Message{Raw: w.raw}
+	require.NoError(t, msg.Decode())
+	require.Equal(t, authenticated, msg.Contains(stun.AttrMessageIntegrity))
+	require.Equal(t, authenticated, msg.Contains(stun.AttrNonce))
+	if authenticated {
+		var nonce stun.Nonce
+		require.NoError(t, nonce.GetFrom(msg))
+		require.Equal(t, "test-nonce", nonce.String())
+	}
 
-	return awaitRequestAfter(t, conn, 1, transactionID(t, first))
+	return w
+}
+
+func awaitAuthRequest(t *testing.T, cl *Client, requests *requestReader) []byte {
+	t.Helper()
+
+	first := requests.awaitAllocate(t, false)
+	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, first.raw), testServerNetAddr()))
+
+	return requests.awaitAllocate(t, true).raw
 }
 
 func completeObservedAllocate(
 	t *testing.T,
 	cl *Client,
-	conn *observerConn,
-	firstWriteOrdinal int32,
+	requests *requestReader,
 	result <-chan allocateResult,
 ) *Allocation {
 	t.Helper()
 
-	first := awaitWrite(t, conn, firstWriteOrdinal)
-	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, first), testServerNetAddr()))
-	authenticated := awaitRequestAfter(t, conn, firstWriteOrdinal, transactionID(t, first))
+	authenticated := awaitAuthRequest(t, cl, requests)
 	require.NoError(t, cl.HandleInbound(allocateSuccessResponse(t, authenticated), testServerNetAddr()))
 
 	select {
@@ -151,7 +161,8 @@ func TestAllocateRequestWireShape(t *testing.T) {
 			cl := newObservedClient(t, conn)
 			result := startObservedAllocate(cl, context.Background())
 
-			anonymous := awaitWrite(t, conn, 1)
+			requests := newRequestReader(conn)
+			anonymous := requests.awaitAllocate(t, false).raw
 			anonymousAttrs := []stun.AttrType{stun.AttrRequestedTransport}
 			anonymousSetters := []stun.Setter{
 				stun.NewType(stun.MethodAllocate, stun.ClassRequest),
@@ -170,7 +181,7 @@ func TestAllocateRequestWireShape(t *testing.T) {
 			username := stun.NewUsername(testUsername)
 			integrity := stun.NewLongTermIntegrity(testUsername, "test-realm", testPassword)
 			require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, anonymous), testServerNetAddr()))
-			authenticated := awaitRequestAfter(t, conn, 1, transactionID(t, anonymous))
+			authenticated := requests.awaitAllocate(t, true).raw
 			authenticatedAttrs := []stun.AttrType{
 				stun.AttrRequestedTransport,
 				stun.AttrUsername,
@@ -199,6 +210,7 @@ func TestAllocateRequestWireShape(t *testing.T) {
 			case outcome := <-result:
 				require.NoError(t, outcome.err)
 				require.NotNil(t, outcome.alloc)
+				require.NoError(t, requests.finish())
 				require.NoError(t, outcome.alloc.Close())
 			case <-time.After(2 * time.Second):
 				require.Fail(t, "Allocate did not return after the success response")
@@ -221,13 +233,13 @@ func TestSendAllocateRequestReturnsAllocationInputs(t *testing.T) {
 		result <- outcome{exchange: exchange, err: err}
 	}()
 
-	anonymous := awaitWrite(t, conn, 1)
-	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, anonymous), testServerNetAddr()))
-	authenticated := awaitRequestAfter(t, conn, 1, transactionID(t, anonymous))
+	requests := newRequestReader(conn)
+	authenticated := awaitAuthRequest(t, cl, requests)
 	require.NoError(t, cl.HandleInbound(allocateSuccessResponse(t, authenticated), testServerNetAddr()))
 
 	select {
 	case got := <-result:
+		require.NoError(t, requests.finish())
 		require.NoError(t, got.err)
 		assert.True(t, got.exchange.relayed.IP.Equal(net.ParseIP("127.0.0.1")))
 		assert.Equal(t, 40000, got.exchange.relayed.Port)
@@ -277,11 +289,11 @@ func TestAllocateRejectsConcurrentCallerWithoutNetworkOutput(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		require.Fail(t, "first Allocate did not return after cancellation")
 	}
-	awaitWrite(t, conn, 1)
-
-	writesBeforeRetry := conn.recordedCount()
+	requests := newRequestReader(conn)
+	requests.awaitAllocate(t, false)
 	retryResult := startObservedAllocate(cl, context.Background())
-	retry := completeObservedAllocate(t, cl, conn, writesBeforeRetry+1, retryResult)
+	retry := completeObservedAllocate(t, cl, requests, retryResult)
+	require.NoError(t, requests.finish())
 	require.NoError(t, retry.Close())
 }
 
@@ -290,7 +302,8 @@ func TestAllocateRejectsLiveAllocationAndAllowsAllocateAfterClose(t *testing.T) 
 	cl := newObservedClient(t, conn)
 
 	firstResult := startObservedAllocate(cl, context.Background())
-	first := completeObservedAllocate(t, cl, conn, 1, firstResult)
+	requests := newRequestReader(conn)
+	first := completeObservedAllocate(t, cl, requests, firstResult)
 
 	writesBeforeReject := conn.admittedWrites.Load()
 	rejected, err := cl.Allocate(context.Background())
@@ -299,9 +312,10 @@ func TestAllocateRejectsLiveAllocationAndAllowsAllocateAfterClose(t *testing.T) 
 	assert.Equal(t, writesBeforeReject, conn.admittedWrites.Load(), "rejected live Allocate must not write")
 
 	require.NoError(t, first.Close())
-	writesBeforeRetry := conn.recordedCount()
+	requireRefreshLifetime(t, requests.await(t, stun.MethodRefresh).raw, 0)
 	retryResult := startObservedAllocate(cl, context.Background())
-	retry := completeObservedAllocate(t, cl, conn, writesBeforeRetry+1, retryResult)
+	retry := completeObservedAllocate(t, cl, requests, retryResult)
+	require.NoError(t, requests.finish())
 	require.NoError(t, retry.Close())
 }
 
@@ -319,10 +333,11 @@ func TestAllocateTargetsConfiguredServer(t *testing.T) {
 		resultCh <- outcome{allocation: allocation, err: err}
 	}()
 
-	first := awaitWrite(t, conn, 1)
-	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, first), testServerNetAddr()))
-	authenticated := awaitRequestAfter(t, conn, 1, transactionID(t, first))
-	require.NoError(t, cl.HandleInbound(allocateSuccessResponse(t, authenticated), testServerNetAddr()))
+	requests := newRequestReader(conn)
+	first := requests.awaitAllocate(t, false)
+	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, first.raw), testServerNetAddr()))
+	authenticated := requests.awaitAllocate(t, true)
+	require.NoError(t, cl.HandleInbound(allocateSuccessResponse(t, authenticated.raw), testServerNetAddr()))
 
 	select {
 	case result := <-resultCh:
@@ -333,9 +348,10 @@ func TestAllocateTargetsConfiguredServer(t *testing.T) {
 		require.Fail(t, "Allocate did not return after the success response")
 	}
 
+	require.NoError(t, requests.finish())
 	want := testServerNetAddr().String()
-	assert.Equal(t, want, conn.destination(0), "anonymous Allocate destination")
-	assert.Equal(t, want, conn.destination(1), "authenticated Allocate destination")
+	assert.Equal(t, want, first.destination, "anonymous Allocate destination")
+	assert.Equal(t, want, authenticated.destination, "authenticated Allocate destination")
 }
 
 func TestAllocateContext(t *testing.T) {
@@ -367,7 +383,8 @@ func TestAllocateContext(t *testing.T) {
 			result <- err
 		}()
 
-		awaitWrite(t, conn, 1)
+		requests := newRequestReader(conn)
+		requests.awaitAllocate(t, false)
 		cause := errors.New("caller gave up during unauthenticated wait") //nolint:err113 // test-local cause
 		start := time.Now()
 		cancel(cause)
@@ -380,6 +397,7 @@ func TestAllocateContext(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			assert.Fail(t, "canceled Allocate did not return")
 		}
+		require.NoError(t, requests.finish())
 		assert.Equal(t, int32(0), conn.deadlineCalls.Load(), "the fork must never deadline the caller's socket")
 		assert.Equal(t, int32(0), conn.closeCalls.Load(), "the fork must never close the caller's socket")
 	})
@@ -396,7 +414,8 @@ func TestAllocateContext(t *testing.T) {
 			result <- err
 		}()
 
-		awaitAuthRequest(t, cl, conn)
+		requests := newRequestReader(conn)
+		awaitAuthRequest(t, cl, requests)
 		cause := errors.New("caller gave up during authenticated wait") //nolint:err113 // test-local cause
 		start := time.Now()
 		cancel(cause)
@@ -409,6 +428,7 @@ func TestAllocateContext(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			assert.Fail(t, "canceled Allocate did not return")
 		}
+		require.NoError(t, requests.finish())
 		assert.Equal(t, int32(0), conn.deadlineCalls.Load(), "the fork must never deadline the caller's socket")
 		assert.Equal(t, int32(0), conn.closeCalls.Load(), "the fork must never close the caller's socket")
 	})
@@ -429,7 +449,8 @@ func TestAllocateContext(t *testing.T) {
 			result <- allocateResult{alloc, err}
 		}()
 
-		authReq := awaitAuthRequest(t, cl, conn)
+		requests := newRequestReader(conn)
+		authReq := awaitAuthRequest(t, cl, requests)
 		// HandleInbound returns only after the success result is published to
 		// the transaction's buffered channel, so the cancellation below always
 		// races a result the producer already owns.
@@ -439,6 +460,7 @@ func TestAllocateContext(t *testing.T) {
 		select {
 		case res := <-result:
 			require.NoError(t, res.err, "a published success must win over cancellation")
+			require.NoError(t, requests.finish())
 			assert.NotNil(t, res.alloc)
 			if res.alloc != nil {
 				assert.Equal(t, netip.MustParseAddrPort("127.0.0.1:40000"), res.alloc.RelayedAddr())
@@ -570,7 +592,8 @@ func TestAllocateCancelVsClientClose(t *testing.T) {
 		result <- err
 	}()
 
-	awaitWrite(t, conn, 1)
+	requests := newRequestReader(conn)
+	requests.awaitAllocate(t, false)
 
 	// The closer removes and closes the transaction first; the cancellation
 	// that follows must lose: the truthful cause is the close.
@@ -586,9 +609,9 @@ func TestAllocateCancelVsClientClose(t *testing.T) {
 		assert.Fail(t, "Allocate did not return after Client.Close")
 	}
 
-	writesBeforeRetry := conn.recordedCount()
 	retryResult := startObservedAllocate(cl, context.Background())
-	retry := completeObservedAllocate(t, cl, conn, writesBeforeRetry+1, retryResult)
+	retry := completeObservedAllocate(t, cl, requests, retryResult)
+	require.NoError(t, requests.finish())
 	require.NoError(t, retry.Close())
 }
 
@@ -604,7 +627,8 @@ func TestAllocateLateSuccessDiscarded(t *testing.T) {
 		result <- err
 	}()
 
-	authReq := awaitAuthRequest(t, cl, conn)
+	requests := newRequestReader(conn)
+	authReq := awaitAuthRequest(t, cl, requests)
 	cause := errors.New("caller gave up before the late success") //nolint:err113 // test-local cause
 	cancel(cause)
 	select {
@@ -630,21 +654,19 @@ func TestAllocateLateSuccessDiscarded(t *testing.T) {
 
 	// Documented consequence: the orphaned server-side allocation can answer a
 	// same-Conn retry with 437 Allocation Mismatch, which surfaces as a value.
-	writesBefore := conn.recordedCount()
 	retryResult := make(chan error, 1)
 	go func() {
 		_, err := cl.Allocate(context.Background())
 		retryResult <- err
 	}()
-	retryFirst := awaitWrite(t, conn, writesBefore+1)
-	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, retryFirst), testServerNetAddr()))
-	retryAuth := awaitRequestAfter(t, conn, writesBefore+1, transactionID(t, retryFirst))
+	retryAuth := awaitAuthRequest(t, cl, requests)
 
 	const codeAllocMismatch stun.ErrorCode = 437
 	require.NoError(t, cl.HandleInbound(allocateErrorResponse(t, retryAuth, codeAllocMismatch), testServerNetAddr()))
 
 	select {
 	case err := <-retryResult:
+		require.NoError(t, requests.finish())
 		var turnErr *stun.TurnError
 		require.ErrorAs(t, err, &turnErr, "the 437 must surface as a typed value")
 		if turnErr != nil {

@@ -49,7 +49,7 @@ func refreshSuccessResponseWithLifetime(t *testing.T, req []byte, lifetime time.
 	return msg.Raw
 }
 
-func requireRefreshLifetime(t *testing.T, raw []byte, want time.Duration) [stun.TransactionIDSize]byte {
+func requireRefreshLifetime(t *testing.T, raw []byte, want time.Duration) {
 	t.Helper()
 
 	msg := &stun.Message{Raw: append([]byte(nil), raw...)}
@@ -59,8 +59,6 @@ func requireRefreshLifetime(t *testing.T, raw []byte, want time.Duration) [stun.
 	var lifetime proto.Lifetime
 	require.NoError(t, lifetime.GetFrom(msg))
 	require.Equal(t, want, lifetime.Duration)
-
-	return msg.TransactionID
 }
 
 func scanMethodTransactions(
@@ -101,19 +99,22 @@ func distinctMethodTransactions(
 	return transactions
 }
 
-func requireLaterAllocateReachesWire(t *testing.T, cl *Client, conn *observerConn) {
+func requireLaterAllocateReachesWire(t *testing.T, cl *Client, requests *requestReader) {
 	t.Helper()
 
 	retryCtx, cancelRetry := context.WithCancelCause(context.Background())
+	defer cancelRetry(nil)
 	retryResult := startObservedAllocate(cl, retryCtx)
+	requests.awaitAllocate(t, false)
 	require.Eventually(t, func() bool {
-		transactions, _ := scanMethodTransactions(conn, stun.MethodAllocate)
+		transactions, _ := scanMethodTransactions(requests.conn, stun.MethodAllocate)
 
 		return len(transactions) >= 3
 	}, 5*time.Second, time.Millisecond, "later Allocate did not reach the wire")
 	cancelRetry(context.Canceled)
 	select {
 	case result := <-retryResult:
+		require.NoError(t, requests.finish())
 		require.ErrorIs(t, result.err, context.Canceled)
 		require.Nil(t, result.alloc)
 	case <-time.After(2 * time.Second):
@@ -192,9 +193,8 @@ func TestZeroLifetimeAllocateNeverPublishes(t *testing.T) {
 
 	resultCh := startObservedAllocate(cl, context.Background())
 
-	first := awaitWrite(t, conn, 1)
-	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, first), testServerNetAddr()))
-	authenticated := awaitRequestAfter(t, conn, 1, transactionID(t, first))
+	requests := newRequestReader(conn)
+	authenticated := awaitAuthRequest(t, cl, requests)
 	require.NoError(t, cl.HandleInbound(
 		allocateSuccessResponseWithLifetime(t, authenticated, 0),
 		testServerNetAddr(),
@@ -209,12 +209,12 @@ func TestZeroLifetimeAllocateNeverPublishes(t *testing.T) {
 	}
 	require.Nil(t, cl.relayedUDPConn())
 
-	release := awaitNewRefresh(t, conn, nil)
+	release := requests.await(t, stun.MethodRefresh).raw
 	requireRefreshLifetime(t, release, 0)
 	require.Len(t, distinctMethodTransactions(t, conn), 1,
 		"initial zero must create exactly one lifecycle Release transaction")
 
-	requireLaterAllocateReachesWire(t, cl, conn)
+	requireLaterAllocateReachesWire(t, cl, requests)
 
 	cl.Close()
 	assert.Zero(t, conn.closeCalls.Load())
@@ -236,9 +236,8 @@ func TestZeroLifetimeRefreshSuccessTerminalizesPublishedAllocation(t *testing.T)
 	t.Cleanup(cl.Close)
 
 	resultCh := startObservedAllocate(cl, context.Background())
-	first := awaitWrite(t, conn, 1)
-	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, first), testServerNetAddr()))
-	authenticated := awaitRequestAfter(t, conn, 1, transactionID(t, first))
+	requests := newRequestReader(conn)
+	authenticated := awaitAuthRequest(t, cl, requests)
 	require.NoError(t, cl.HandleInbound(
 		allocateSuccessResponseWithLifetime(t, authenticated, time.Second),
 		testServerNetAddr(),
@@ -255,10 +254,10 @@ func TestZeroLifetimeRefreshSuccessTerminalizesPublishedAllocation(t *testing.T)
 	}
 	require.Same(t, allocation.conn, cl.relayedUDPConn())
 
-	firstRefresh := awaitNewRefresh(t, conn, nil)
+	firstRefresh := requests.await(t, stun.MethodRefresh).raw
 	require.Same(t, allocation.conn, cl.relayedUDPConn(),
 		"the first Refresh must observe the published Allocation")
-	firstRefreshID := requireRefreshLifetime(t, firstRefresh, time.Second)
+	requireRefreshLifetime(t, firstRefresh, time.Second)
 	require.NoError(t, cl.HandleInbound(
 		refreshSuccessResponseWithLifetime(t, firstRefresh, 0),
 		testServerNetAddr(),
@@ -268,9 +267,7 @@ func TestZeroLifetimeRefreshSuccessTerminalizesPublishedAllocation(t *testing.T)
 		return cl.relayedUDPConn() == nil
 	}, 2*time.Second, time.Millisecond, "zero-lifetime Refresh success did not clear publication")
 
-	release := awaitNewRefresh(t, conn, map[[stun.TransactionIDSize]byte]struct{}{
-		firstRefreshID: {},
-	})
+	release := requests.await(t, stun.MethodRefresh).raw
 	requireRefreshLifetime(t, release, 0)
 
 	_, err = allocation.WriteTo([]byte("data"), netip.MustParseAddrPort("127.0.0.1:5000"))
@@ -278,7 +275,7 @@ func TestZeroLifetimeRefreshSuccessTerminalizesPublishedAllocation(t *testing.T)
 	require.ErrorIs(t, err, ErrAllocationRefreshFailed)
 	require.ErrorIs(t, allocation.Close(), ErrAllocationRefreshFailed)
 
-	requireLaterAllocateReachesWire(t, cl, conn)
+	requireLaterAllocateReachesWire(t, cl, requests)
 
 	cl.Close()
 	assert.Zero(t, conn.closeCalls.Load())
@@ -301,9 +298,8 @@ func TestFirstRefreshFailureObservesPublishedAllocation(t *testing.T) {
 	t.Cleanup(cl.Close)
 
 	resultCh := startObservedAllocate(cl, context.Background())
-	first := awaitWrite(t, conn.observerConn, 1)
-	require.NoError(t, cl.HandleInbound(unauthorizedResponse(t, first), testServerNetAddr()))
-	authenticated := awaitRequestAfter(t, conn.observerConn, 1, transactionID(t, first))
+	requests := newRequestReader(conn.observerConn)
+	authenticated := awaitAuthRequest(t, cl, requests)
 	require.NoError(t, cl.HandleInbound(
 		allocateSuccessResponseWithLifetime(t, authenticated, time.Second),
 		testServerNetAddr(),
@@ -324,7 +320,8 @@ func TestFirstRefreshFailureObservesPublishedAllocation(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		require.FailNow(t, "first Refresh did not reach the caller-owned socket")
 	}
-	firstRefresh := awaitNewRefresh(t, conn.observerConn, nil)
+	firstRefresh := requests.await(t, stun.MethodRefresh).raw
+	requireRefreshLifetime(t, firstRefresh, time.Second)
 	require.Same(t, allocation.conn, cl.relayedUDPConn(),
 		"the gated first Refresh must observe the published Allocation")
 	require.NoError(t, cl.HandleInbound(
@@ -336,12 +333,10 @@ func TestFirstRefreshFailureObservesPublishedAllocation(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return cl.relayedUDPConn() == nil
 	}, 2*time.Second, time.Millisecond, "permanent first Refresh failure did not clear publication")
-	release := awaitNewRefresh(t, conn.observerConn, map[[stun.TransactionIDSize]byte]struct{}{
-		transactionID(t, firstRefresh): {},
-	})
+	release := requests.await(t, stun.MethodRefresh).raw
 	requireRefreshLifetime(t, release, 0)
 	require.ErrorIs(t, allocation.Close(), ErrAllocationRefreshFailed)
-	requireLaterAllocateReachesWire(t, cl, conn.observerConn)
+	requireLaterAllocateReachesWire(t, cl, requests)
 
 	cl.Close()
 	assert.Zero(t, conn.closeCalls.Load())
