@@ -266,7 +266,11 @@ func TestAllocateRejectsConcurrentCallerWithoutNetworkOutput(t *testing.T) {
 		result := startObservedAllocate(cl, ctx)
 		// After deferred cancellation and release, join even if the test
 		// failed before receiving the result. A consumed result is closed.
-		t.Cleanup(func() { <-result })
+		t.Cleanup(func() {
+			if outcome := <-result; outcome.alloc != nil {
+				assert.NoError(t, outcome.alloc.Close())
+			}
+		})
 
 		return result
 	}

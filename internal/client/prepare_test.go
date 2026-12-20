@@ -426,30 +426,36 @@ func TestPreparePeer(t *testing.T) {
 	})
 
 	t.Run("capacity exhaustion follows permission and starts no ChannelBind", func(t *testing.T) {
-		harness := newPrepareHarness(t, false)
-		fillBindingManager(t, harness.conn.bindingMgr)
+		synctest.Test(t, func(t *testing.T) {
+			harness := newPrepareHarness(t, false)
+			fillBindingManager(t, harness.conn.bindingMgr)
 
-		bindingsBefore := harness.conn.bindingMgr.all()
-		err := harness.conn.PreparePeer(context.Background(), harness.peer)
-		require.ErrorIs(t, err, ErrChannelBindFailed)
-		assert.Equal(t, int32(1), harness.permCount.Load(), "permission phase remains first")
-		assert.Equal(t, int32(0), harness.bindCount.Load(), "exhaustion must not start ChannelBind")
-		assert.Len(t, harness.conn.bindingMgr.all(), len(bindingsBefore))
-		_, found := harness.conn.bindingMgr.findByAddr(harness.peer)
-		assert.False(t, found)
-		require.ErrorIs(t, harness.conn.PreparePeer(context.Background(), harness.peer), ErrChannelBindFailed)
-		assert.Equal(t, int32(1), harness.permCount.Load(), "confirmed permission is reused after capacity exhaustion")
+			bindingsBefore := harness.conn.bindingMgr.all()
+			err := harness.conn.PreparePeer(context.Background(), harness.peer)
+			require.ErrorIs(t, err, ErrChannelBindFailed)
+			// Let a wrongly queued bind reach the script before cleanup can seal the connection.
+			synctest.Wait()
+			assert.Equal(t, int32(1), harness.permCount.Load(), "permission phase remains first")
+			assert.Equal(t, int32(0), harness.bindCount.Load(), "exhaustion must not start ChannelBind")
+			assert.Len(t, harness.conn.bindingMgr.all(), len(bindingsBefore))
+			_, found := harness.conn.bindingMgr.findByAddr(harness.peer)
+			assert.False(t, found)
+			require.ErrorIs(t, harness.conn.PreparePeer(context.Background(), harness.peer), ErrChannelBindFailed)
+			synctest.Wait()
+			assert.Equal(t, int32(1), harness.permCount.Load(), "confirmed permission is reused after capacity exhaustion")
 
-		harness.failPerms.Store(true)
-		rejectedPeer := netip.MustParseAddrPort("192.0.2.2:1234")
-		err = harness.conn.PreparePeer(context.Background(), rejectedPeer)
-		var turnErr *stun.TurnError
-		require.ErrorAs(t, err, &turnErr)
-		assert.Equal(t, stun.CodeForbidden, turnErr.ErrorCodeAttr.Code)
-		require.NotErrorIs(t, err, ErrChannelBindFailed, "permission rejection retains its earlier outcome")
-		assert.Equal(t, int32(0), harness.bindCount.Load(), "permission rejection must stop before binding")
-		_, found = harness.conn.bindingMgr.findByAddr(rejectedPeer)
-		assert.False(t, found)
+			harness.failPerms.Store(true)
+			rejectedPeer := netip.MustParseAddrPort("192.0.2.2:1234")
+			err = harness.conn.PreparePeer(context.Background(), rejectedPeer)
+			var turnErr *stun.TurnError
+			require.ErrorAs(t, err, &turnErr)
+			synctest.Wait()
+			assert.Equal(t, stun.CodeForbidden, turnErr.ErrorCodeAttr.Code)
+			require.NotErrorIs(t, err, ErrChannelBindFailed, "permission rejection retains its earlier outcome")
+			assert.Equal(t, int32(0), harness.bindCount.Load(), "permission rejection must stop before binding")
+			_, found = harness.conn.bindingMgr.findByAddr(rejectedPeer)
+			assert.False(t, found)
+		})
 	})
 
 	for _, tc := range []struct {
