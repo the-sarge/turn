@@ -49,7 +49,9 @@ func (a *Allocation) PreparePeer(ctx context.Context, peer netip.AddrPort) error
 	return a.conn.PreparePeer(ctx, canonical)
 }
 
-// ReadFrom blocks until a relayed datagram arrives or the allocation closes.
+// ReadFrom waits for a relayed datagram or allocation closure. Returning
+// a closure error can take longer if the initial release write blocks
+// (see Allocation.Close).
 // On success it copies the payload into p and returns the number of bytes
 // copied and the canonical source peer.
 //

@@ -54,8 +54,9 @@ var ErrChannelBindingExpired = client.ErrChannelBindingExpired
 var ErrNotPrepared = client.ErrNotPrepared
 
 // ErrAlreadyAllocated means another Allocate call is in progress or the
-// client already owns a live allocation. Wait for any pending call to finish
-// and close any live allocation before allocating again.
+// client still holds an allocation, which may already be closing. Wait for
+// any pending Allocate call to finish. Close any live allocation and wait
+// for Close to return before retrying.
 var ErrAlreadyAllocated = errors.New("turn: already allocated")
 
 // ErrInvalidPeer reports a peer address outside the canonical netip.AddrPort
