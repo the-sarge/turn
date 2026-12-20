@@ -10,7 +10,9 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pion/stun/v3"
@@ -253,13 +255,29 @@ func TestSendAllocateRequestReturnsAllocationInputs(t *testing.T) {
 }
 
 func TestAllocateRejectsConcurrentCallerWithoutNetworkOutput(t *testing.T) {
+	// Admission must time out even if the second caller is stuck on the
+	// client mutex, which would prevent a virtual clock from advancing.
 	conn := newObserverConn()
-	conn.blockFrom = 1
 	cl := newObservedClient(t, conn)
+	release := conn.blockWrites(1)
+	defer release()
+
+	start := func(ctx context.Context) <-chan allocateResult {
+		result := startObservedAllocate(cl, ctx)
+		// After deferred cancellation and release, join even if the test
+		// failed before receiving the result. A consumed result is closed.
+		t.Cleanup(func() {
+			if outcome := <-result; outcome.alloc != nil {
+				assert.NoError(t, outcome.alloc.Close())
+			}
+		})
+
+		return result
+	}
 
 	firstCtx, cancelFirst := context.WithCancelCause(context.Background())
 	defer cancelFirst(nil)
-	firstResult := startObservedAllocate(cl, firstCtx)
+	firstResult := start(firstCtx)
 
 	select {
 	case <-conn.blocked:
@@ -267,9 +285,9 @@ func TestAllocateRejectsConcurrentCallerWithoutNetworkOutput(t *testing.T) {
 		require.Fail(t, "first Allocate write never blocked")
 	}
 
-	secondCtx, cancelSecond := context.WithTimeout(context.Background(), time.Second)
+	secondCtx, cancelSecond := context.WithCancel(context.Background())
 	defer cancelSecond()
-	secondResult := startObservedAllocate(cl, secondCtx)
+	secondResult := start(secondCtx)
 	select {
 	case outcome := <-secondResult:
 		assert.Nil(t, outcome.alloc)
@@ -281,7 +299,7 @@ func TestAllocateRejectsConcurrentCallerWithoutNetworkOutput(t *testing.T) {
 
 	cause := errors.New("finish first Allocate") //nolint:err113 // test-local cause
 	cancelFirst(cause)
-	close(conn.gate)
+	release()
 	select {
 	case outcome := <-firstResult:
 		assert.Nil(t, outcome.alloc)
@@ -291,7 +309,7 @@ func TestAllocateRejectsConcurrentCallerWithoutNetworkOutput(t *testing.T) {
 	}
 	requests := newRequestReader(conn)
 	requests.awaitAllocate(t, false)
-	retryResult := startObservedAllocate(cl, context.Background())
+	retryResult := start(t.Context())
 	retry := completeObservedAllocate(t, cl, requests, retryResult)
 	assert.NoError(t, requests.finish())
 	require.NoError(t, retry.Close())
@@ -472,15 +490,22 @@ func TestAllocateContext(t *testing.T) {
 	})
 }
 
-func TestAllocateCancelDuringBlockedRetransmit(t *testing.T) {
+func cancelBlockedRetransmit(t *testing.T) (*observerConn, time.Duration) {
+	t.Helper()
 	conn := newObserverConn()
-	conn.blockFrom = 2 // The initial send passes; the first retransmit blocks.
 	cl := newObservedClient(t, conn)
+	release := conn.blockWrites(2)
 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	result := make(chan error, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		release()
+		<-done
+	})
 	go func() {
+		defer close(done)
 		_, err := cl.Allocate(ctx)
 		result <- err
 	}()
@@ -488,45 +513,65 @@ func TestAllocateCancelDuringBlockedRetransmit(t *testing.T) {
 	// Wait for the retransmit write to be blocked in caller-socket I/O.
 	select {
 	case <-conn.blocked:
+		defer func() {
+			release()
+			awaitWrite(t, conn, 2)
+		}()
 	case <-time.After(5 * time.Second):
 		require.Fail(t, "retransmit write never started")
 	}
 
 	cause := errors.New("caller gave up while a retransmit was blocked") //nolint:err113 // test-local cause
 	start := time.Now()
+	var elapsed time.Duration
 	cancel(cause)
 	select {
 	case err := <-result:
+		elapsed = time.Since(start)
 		require.ErrorIs(t, err, cause)
-		assert.Less(t, time.Since(start), 500*time.Millisecond,
-			"cancellation must not wait behind caller-socket I/O")
 	case <-time.After(2 * time.Second):
-		assert.Fail(t, "canceled Allocate did not return while a retransmit write was blocked")
+		require.Fail(t, "canceled Allocate did not return while a retransmit write was blocked")
 	}
 
-	// Release the blocked write: it must complete without re-arming the timer
-	// and without a further send.
-	close(conn.gate)
-	awaitWrite(t, conn, 2)
-	time.Sleep(300 * time.Millisecond) // Several RTOs: a re-armed timer would have fired.
-	assert.Equal(t, int32(2), conn.admittedWrites.Load(),
-		"a retransmit completing after cancellation must not re-arm or send again")
-	assert.Zero(t, conn.deadlineCalls.Load(), "the fork must never deadline the caller's socket")
-	assert.Zero(t, conn.closeCalls.Load(), "the fork must never close the caller's socket")
+	return conn, elapsed
+}
+
+func TestAllocateCancelDuringBlockedRetransmit(t *testing.T) {
+	t.Run("prompt cancellation", func(t *testing.T) {
+		_, elapsed := cancelBlockedRetransmit(t)
+		assert.Less(t, elapsed, 500*time.Millisecond,
+			"cancellation must not wait behind caller-socket I/O")
+	})
+	t.Run("no further send", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			conn, _ := cancelBlockedRetransmit(t)
+			synctest.Wait()
+			time.Sleep(12 * observerRTO) // Cover several retry deadlines.
+			synctest.Wait()
+			assert.Equal(t, int32(2), conn.admittedWrites.Load(), "canceled transaction sent again")
+			assert.Zero(t, conn.deadlineCalls.Load(), "the fork must never deadline the caller's socket")
+			assert.Zero(t, conn.closeCalls.Load(), "the fork must never close the caller's socket")
+		})
+	})
 }
 
 func TestAllocateCancelProducerRace(t *testing.T) {
+	// Keep real watchdogs here. A producer holding the registry mutex
+	// across a write could prevent virtual time from advancing.
+	var callers sync.WaitGroup
+	defer callers.Wait()
 	conn := newObserverConn()
-	conn.blockFrom = 2
 	cl := newObservedClient(t, conn)
+	release := conn.blockWrites(2)
+	defer release()
 
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
 	result := make(chan error, 1)
-	go func() {
+	callers.Go(func() {
 		_, err := cl.Allocate(ctx)
 		result <- err
-	}()
+	})
 
 	select {
 	case <-conn.blocked:
@@ -546,10 +591,10 @@ func TestAllocateCancelProducerRace(t *testing.T) {
 	// With the producer's socket write still blocked, Close and HandleInbound
 	// must remain callable: no producer blocks while owning the registry.
 	closeDone := make(chan struct{})
-	go func() {
+	callers.Go(func() {
 		cl.Close()
 		close(closeDone)
-	}()
+	})
 	select {
 	case <-closeDone:
 	case <-time.After(2 * time.Second):
@@ -557,7 +602,7 @@ func TestAllocateCancelProducerRace(t *testing.T) {
 	}
 
 	handled := make(chan error, 1)
-	go func() {
+	callers.Go(func() {
 		// A response for an unknown transaction is silently discarded.
 		unknown, err := stun.Build(
 			stun.TransactionID,
@@ -569,7 +614,7 @@ func TestAllocateCancelProducerRace(t *testing.T) {
 			return
 		}
 		handled <- cl.HandleInbound(unknown.Raw, testServerNetAddr())
-	}()
+	})
 	select {
 	case err := <-handled:
 		require.NoError(t, err)
@@ -577,7 +622,9 @@ func TestAllocateCancelProducerRace(t *testing.T) {
 		assert.Fail(t, "HandleInbound blocked behind an in-flight retransmit write")
 	}
 
-	close(conn.gate)
+	release()
+	awaitWrite(t, conn, 2)
+	require.Equal(t, int32(2), conn.recordedCount())
 }
 
 func TestAllocateCancelVsClientClose(t *testing.T) {

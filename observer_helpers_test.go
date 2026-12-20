@@ -48,14 +48,24 @@ func newObserverConn() *observerConn {
 	return &observerConn{
 		localAddr: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5555},
 		gate:      make(chan struct{}),
-		blocked:   make(chan struct{}, 8),
+		blocked:   make(chan struct{}),
 	}
+}
+
+// Start blocking at the given write. Release on early exits as well as
+// at the explicit test checkpoint, before joining callers or the client.
+func (o *observerConn) blockWrites(from int32) func() {
+	o.blockFrom = from
+
+	return sync.OnceFunc(func() { close(o.gate) })
 }
 
 func (o *observerConn) WriteTo(p []byte, to net.Addr) (int, error) {
 	n := o.admittedWrites.Add(1)
 	if o.blockFrom > 0 && n >= o.blockFrom {
-		o.blocked <- struct{}{}
+		if n == o.blockFrom {
+			close(o.blocked)
+		}
 		<-o.gate
 	}
 	o.mu.Lock()
@@ -187,6 +197,8 @@ func testServerAddrPort() netip.AddrPort {
 	return netip.MustParseAddrPort("127.0.0.1:3478")
 }
 
+const observerRTO = 25 * time.Millisecond
+
 func newObservedClient(t *testing.T, conn *observerConn) *Client {
 	t.Helper()
 
@@ -195,7 +207,7 @@ func newObservedClient(t *testing.T, conn *observerConn) *Client {
 		Server:   testServerAddrPort(),
 		Username: testUsername,
 		Password: testPassword,
-		RTO:      25 * time.Millisecond,
+		RTO:      observerRTO,
 	})
 	require.NoError(t, err)
 	t.Cleanup(cl.Close)
@@ -257,6 +269,7 @@ type allocateResult struct {
 func startObservedAllocate(cl *Client, ctx context.Context) <-chan allocateResult {
 	result := make(chan allocateResult, 1)
 	go func() {
+		defer close(result)
 		alloc, err := cl.Allocate(ctx)
 		result <- allocateResult{alloc: alloc, err: err}
 	}()

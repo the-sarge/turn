@@ -6,6 +6,7 @@ package client
 import (
 	"net"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pion/stun/v3"
@@ -194,27 +195,30 @@ func TestTransactionRegistryCopiesResponseKey(t *testing.T) {
 }
 
 func TestTransactionRegistryInvalidResponseKeepsRetransmitting(t *testing.T) {
-	key := transactionTestIntegrity()
-	request := stun.MustBuild(stun.TransactionID, stun.NewType(stun.MethodRefresh, stun.ClassRequest), key)
-	sent := make(chan struct{}, maxRtxCount)
-	registry := NewTransactionRegistry(func(raw []byte) (int, error) {
-		sent <- struct{}{}
+	synctest.Test(t, func(t *testing.T) {
+		key := transactionTestIntegrity()
+		request := stun.MustBuild(stun.TransactionID, stun.NewType(stun.MethodRefresh, stun.ClassRequest), key)
+		var sent [][]byte
+		registry := NewTransactionRegistry(func(raw []byte) (int, error) {
+			sent = append(sent, append([]byte(nil), raw...))
 
-		return len(raw), nil
-	}, time.Millisecond)
-	t.Cleanup(registry.AbortCurrent)
-	require.NoError(t, registry.Start(request, key))
-	<-sent
-	registry.Complete(stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID),
-		stun.NewType(stun.MethodRefresh, stun.ClassSuccessResponse)))
-	select {
-	case <-sent:
-	case <-time.After(time.Second):
-		t.Fatal("invalid response stopped retransmission")
-	}
-	registry.Complete(stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID),
-		stun.NewType(stun.MethodRefresh, stun.ClassSuccessResponse), key))
-	require.NoError(t, registry.Start(request, key), "a valid response must retire fire-and-forget work")
+			return len(raw), nil
+		}, time.Millisecond)
+		defer registry.AbortCurrent()
+		require.NoError(t, registry.Start(request, key))
+		require.Len(t, sent, 1)
+		registry.Complete(stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID),
+			stun.NewType(stun.MethodRefresh, stun.ClassSuccessResponse)))
+
+		// Only now can the first retry fire.
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		require.Len(t, sent, 2, "invalid response stopped retransmission")
+		require.Equal(t, request.Raw, sent[1])
+		registry.Complete(stun.MustBuild(stun.NewTransactionIDSetter(request.TransactionID),
+			stun.NewType(stun.MethodRefresh, stun.ClassSuccessResponse), key))
+		require.NoError(t, registry.Start(request, key), "a valid response must retire fire-and-forget work")
+	})
 }
 
 func TestTransactionRegistryRequiresIntegrityKey(t *testing.T) {

@@ -9,7 +9,9 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pion/stun/v3"
@@ -274,6 +276,28 @@ func readAllocation(t *testing.T, allocation *Allocation, size int) allocationRe
 	}
 }
 
+func prepareInboundChannel(t *testing.T, turnClient *Client, peer netip.AddrPort) (*Allocation, proto.ChannelNumber) {
+	t.Helper()
+
+	var channel proto.ChannelNumber
+	var decodeErr error
+	var firstBind sync.Once
+	script := &scriptedAllocationScript{
+		onDeallocated: func() { turnClient.setRelayedUDPConn(nil) },
+		onChannelBind: func(msg *stun.Message) {
+			// A later refresh must not replace the initial bind observation.
+			firstBind.Do(func() { decodeErr = channel.GetFrom(msg) })
+		},
+	}
+	allocation, conn := newScriptedAllocation(t, script)
+	turnClient.setRelayedUDPConn(conn)
+	require.NoError(t, allocation.PreparePeer(context.Background(), peer))
+	require.NoError(t, decodeErr)
+	require.True(t, channel.Valid(), "expected ChannelBind to supply a valid channel")
+
+	return allocation, channel
+}
+
 func TestHandleInboundDeliversDecodedPeerDataThroughAllocation(t *testing.T) {
 	t.Run("Data indication", func(t *testing.T) {
 		server := netip.MustParseAddrPort("192.0.2.1:3478")
@@ -303,14 +327,7 @@ func TestHandleInboundDeliversDecodedPeerDataThroughAllocation(t *testing.T) {
 		server := netip.MustParseAddrPort("192.0.2.1:3478")
 		peer := netip.MustParseAddrPort("198.51.100.10:5000")
 		turnClient := &Client{server: server}
-		var channel proto.ChannelNumber
-		script := &scriptedAllocationScript{
-			onDeallocated: func() { turnClient.setRelayedUDPConn(nil) },
-			onChannelBind: func(msg *stun.Message) { require.NoError(t, channel.GetFrom(msg)) },
-		}
-		allocation, conn := newScriptedAllocation(t, script)
-		turnClient.setRelayedUDPConn(conn)
-		require.NoError(t, allocation.PreparePeer(context.Background(), peer))
+		allocation, channel := prepareInboundChannel(t, turnClient, peer)
 		payload := []byte("channel payload")
 		raw := buildChannelData(payload, channel)
 
@@ -373,14 +390,9 @@ func TestHandleInboundSilentlyDiscardsDecodedPeerDataThroughStaleSealedAllocatio
 	server := netip.MustParseAddrPort("192.0.2.1:3478")
 	peer := netip.MustParseAddrPort("198.51.100.10:5000")
 	turnClient := &Client{server: server}
-	var channel proto.ChannelNumber
-	script := &scriptedAllocationScript{
-		onDeallocated: func() { turnClient.setRelayedUDPConn(nil) },
-		onChannelBind: func(msg *stun.Message) { require.NoError(t, channel.GetFrom(msg)) },
-	}
-	allocation, conn := newScriptedAllocation(t, script)
-	turnClient.setRelayedUDPConn(conn)
-	require.NoError(t, allocation.PreparePeer(context.Background(), peer))
+	_, channel := prepareInboundChannel(t, turnClient, peer)
+	conn := turnClient.relayedUDPConn()
+	require.NotNil(t, conn)
 	require.NoError(t, conn.Close())
 	turnClient.setRelayedUDPConn(conn)
 
@@ -431,32 +443,36 @@ func TestClientCloseIsAnAbortCutNotATerminalState(t *testing.T) {
 }
 
 func TestClientCloseWinsBlockedInitialSendWithoutRearm(t *testing.T) {
-	conn := newObserverConn()
-	conn.blockFrom = 1
-	cl := newObservedClient(t, conn)
-	request := stun.MustBuild(stun.TransactionID, stun.BindingRequest, stun.NewShortTermIntegrity(testPassword))
+	synctest.Test(t, func(t *testing.T) {
+		conn := newObserverConn()
+		cl := newObservedClient(t, conn)
+		release := conn.blockWrites(1)
+		defer release()
+		request := stun.MustBuild(stun.TransactionID, stun.BindingRequest, stun.NewShortTermIntegrity(testPassword))
 
-	resultCh := make(chan error, 1)
-	go func() {
-		_, err := cl.transactions.Perform(request, stun.NewShortTermIntegrity(testPassword), nil)
-		resultCh <- err
-	}()
-	select {
-	case <-conn.blocked:
-	case <-time.After(time.Second):
-		require.Fail(t, "initial write did not block")
-	}
-	cl.Close()
-	close(conn.gate)
+		resultCh := make(chan error, 1)
+		go func() {
+			_, err := cl.transactions.Perform(request, stun.NewShortTermIntegrity(testPassword), nil)
+			resultCh <- err
+		}()
+		select {
+		case <-conn.blocked:
+		case <-time.After(time.Second):
+			require.Fail(t, "initial write did not block")
+		}
+		cl.Close()
+		release()
 
-	select {
-	case err := <-resultCh:
-		require.ErrorIs(t, err, net.ErrClosed)
-	case <-time.After(time.Second):
-		assert.Fail(t, "Client.Close did not wake the blocked begin caller")
-	}
-	time.Sleep(100 * time.Millisecond)
-	assert.Equal(t, int32(1), conn.admittedWrites.Load(), "a closed initial send must not arm a timer")
+		select {
+		case err := <-resultCh:
+			require.ErrorIs(t, err, net.ErrClosed)
+		case <-time.After(time.Second):
+			assert.Fail(t, "Client.Close did not wake the blocked begin caller")
+		}
+		time.Sleep(4 * observerRTO) // Cover the first two retry deadlines.
+		synctest.Wait()
+		assert.Equal(t, int32(1), conn.admittedWrites.Load(), "a closed initial send must not retry")
+	})
 }
 
 // Create an allocation, and then invalidate the server's nonce.
@@ -470,9 +486,11 @@ func TestClientNonceExpiration(t *testing.T) {
 		Password: testPassword,
 	})
 	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, server.Close()) })
 
 	conn, err := net.ListenPacket("udp4", "0.0.0.0:0")
 	require.NoError(t, err)
+	t.Cleanup(func() { closeE2EResource(t, conn) })
 
 	client, err := NewClient(&ClientConfig{
 		Conn:     conn,
@@ -481,10 +499,12 @@ func TestClientNonceExpiration(t *testing.T) {
 		Password: testPassword,
 	})
 	require.NoError(t, err)
+	t.Cleanup(client.Close)
 	startTestPump(t, client, conn)
 
 	allocation, err := client.Allocate(context.Background())
 	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, allocation.Close()) })
 
 	server.InjectStaleNonce()
 
@@ -492,11 +512,6 @@ func TestClientNonceExpiration(t *testing.T) {
 	require.NoError(t, allocation.PreparePeer(context.Background(), peer))
 	_, err = allocation.WriteTo([]byte{0x00}, peer)
 	assert.NoError(t, err)
-
-	// Shutdown
-	assert.NoError(t, allocation.Close())
-	assert.NoError(t, conn.Close())
-	assert.NoError(t, server.Close())
 }
 
 // TestClientE2E is the ChannelData-path preservation gate, carried over from

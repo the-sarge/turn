@@ -10,6 +10,7 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/pion/stun/v3"
@@ -87,13 +88,26 @@ func TestTransactionRegistryRejectsDuplicateLiveID(t *testing.T) {
 	}
 }
 
+// A retired entry can still own a timer whose callback silently returns
+// at the live-set check. Keep the entry while the send is blocked.
+func blockedEntry(t *testing.T, registry *TransactionRegistry, request *stun.Message) *transactionRegistryEntry {
+	t.Helper()
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	entry := registry.live[request.TransactionID]
+	require.NotNil(t, entry)
+
+	return entry
+}
+
 func TestTransactionRegistryAbortWinsBlockedInitialSend(t *testing.T) {
 	request := stun.MustBuild(stun.TransactionID, stun.BindingRequest, transactionTestIntegrity())
 	sendStarted := make(chan struct{})
-	releaseSend := make(chan struct{})
+	gate := newPrepareGate(t)
+	defer gate.release()
 	registry := NewTransactionRegistry(func(raw []byte) (int, error) {
 		close(sendStarted)
-		<-releaseSend
+		<-gate.done
 
 		return len(raw), nil
 	}, time.Millisecond)
@@ -104,15 +118,17 @@ func TestTransactionRegistryAbortWinsBlockedInitialSend(t *testing.T) {
 		resultCh <- err
 	}()
 	<-sendStarted
+	entry := blockedEntry(t, registry, request)
 	registry.AbortCurrent()
-	close(releaseSend)
+	gate.release()
 
 	select {
 	case err := <-resultCh:
 		require.ErrorIs(t, err, net.ErrClosed)
 	case <-time.After(time.Second):
-		assert.Fail(t, "aborted transaction did not wake")
+		require.Fail(t, "aborted transaction did not wake")
 	}
+	assert.Nil(t, entry.timer, "claimed initial send must never arm a timer")
 }
 
 func TestTransactionRegistryCancellationClaimsLiveWait(t *testing.T) {
@@ -188,12 +204,13 @@ func TestTransactionRegistryResponseWinsBlockedInitialSend(t *testing.T) {
 		transactionTestIntegrity(),
 	)
 	sendStarted := make(chan struct{})
-	releaseSend := make(chan struct{})
+	gate := newPrepareGate(t)
+	defer gate.release()
 	var sends atomic.Int32
 	registry := NewTransactionRegistry(func(raw []byte) (int, error) {
 		sends.Add(1)
 		close(sendStarted)
-		<-releaseSend
+		<-gate.done
 
 		return len(raw), nil
 	}, time.Millisecond)
@@ -204,17 +221,19 @@ func TestTransactionRegistryResponseWinsBlockedInitialSend(t *testing.T) {
 		resultCh <- result
 	}()
 	<-sendStarted
+	entry := blockedEntry(t, registry, request)
 	registry.Complete(response)
-	close(releaseSend)
+	gate.release()
 
 	select {
 	case result := <-resultCh:
 		assert.Same(t, response, result)
 	case <-time.After(time.Second):
-		assert.Fail(t, "response winner did not wake the blocked begin caller")
+		require.Fail(t, "response winner did not wake the blocked begin caller")
 	}
-	time.Sleep(10 * time.Millisecond)
-	assert.Equal(t, int32(1), sends.Load(), "a claimed initial send must not arm a timer")
+
+	assert.Equal(t, int32(1), sends.Load(), "only the initial request should be sent")
+	assert.Nil(t, entry.timer, "claimed initial send must never arm a timer")
 }
 
 func TestTransactionRegistryInitialSendErrorSurvivesAbort(t *testing.T) {
@@ -247,73 +266,80 @@ func TestTransactionRegistryInitialSendErrorSurvivesAbort(t *testing.T) {
 }
 
 func TestTransactionRegistryClaimDuringBlockedRetryPreventsRearm(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		claim  func(*TransactionRegistry, *stun.Message)
-		assert func(*testing.T, *stun.Message, error, *stun.Message)
-	}{
-		{
-			name: "response",
-			claim: func(registry *TransactionRegistry, response *stun.Message) {
-				registry.Complete(response)
-			},
-			assert: func(t *testing.T, result *stun.Message, err error, response *stun.Message) {
-				t.Helper()
-				require.NoError(t, err)
-				assert.Same(t, response, result)
-			},
-		},
-		{
-			name: "abort",
-			claim: func(registry *TransactionRegistry, _ *stun.Message) {
-				registry.AbortCurrent()
-			},
-			assert: func(t *testing.T, _ *stun.Message, err error, _ *stun.Message) {
-				t.Helper()
-				assert.ErrorIs(t, err, net.ErrClosed)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			request := stun.MustBuild(stun.TransactionID, stun.BindingRequest, transactionTestIntegrity())
-			response := stun.MustBuild(
-				stun.NewTransactionIDSetter(request.TransactionID),
-				stun.NewType(stun.MethodBinding, stun.ClassSuccessResponse),
-				transactionTestIntegrity(),
-			)
-			retryStarted := make(chan struct{})
-			releaseRetry := make(chan struct{})
-			var sends atomic.Int32
-			registry := NewTransactionRegistry(func(raw []byte) (int, error) {
-				if sends.Add(1) == 2 {
-					close(retryStarted)
-					<-releaseRetry
+	for _, claim := range []string{"response", "abort", "cancellation"} {
+		t.Run(claim, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				request := stun.MustBuild(stun.TransactionID, stun.BindingRequest, transactionTestIntegrity())
+				response := stun.MustBuild(
+					stun.NewTransactionIDSetter(request.TransactionID),
+					stun.NewType(stun.MethodBinding, stun.ClassSuccessResponse),
+					transactionTestIntegrity(),
+				)
+				retryStarted := make(chan struct{})
+				gate := newPrepareGate(t)
+				defer gate.release()
+				var sends atomic.Int32
+				registry := NewTransactionRegistry(func(raw []byte) (int, error) {
+					if sends.Add(1) == 2 {
+						close(retryStarted)
+						<-gate.done
+					}
+
+					return len(raw), nil
+				}, time.Millisecond)
+				defer registry.AbortCurrent()
+
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				result := make(chan transactionResult, 1)
+				go func() {
+					var msg *stun.Message
+					var err error
+					if claim == "cancellation" {
+						msg, err = registry.PerformWithContext(ctx, request, transactionTestIntegrity())
+					} else {
+						msg, err = registry.Perform(request, transactionTestIntegrity(), nil)
+					}
+					result <- transactionResult{msg: msg, err: err}
+				}()
+				<-retryStarted
+				entry := blockedEntry(t, registry, request)
+				var wantErr error
+				switch claim {
+				case "response":
+					registry.Complete(response)
+				case "abort":
+					registry.AbortCurrent()
+					wantErr = net.ErrClosed
+				case "cancellation":
+					wantErr = errFake
+					cancel(wantErr)
 				}
 
-				return len(raw), nil
-			}, time.Millisecond)
-
-			type outcome struct {
-				result *stun.Message
-				err    error
-			}
-			outcomeCh := make(chan outcome, 1)
-			go func() {
-				result, err := registry.Perform(request, transactionTestIntegrity(), nil)
-				outcomeCh <- outcome{result: result, err: err}
-			}()
-			<-retryStarted
-			tc.claim(registry, response)
-			close(releaseRetry)
-
-			select {
-			case got := <-outcomeCh:
-				tc.assert(t, got.result, got.err, response)
-			case <-time.After(time.Second):
-				assert.Fail(t, "claim did not wake the waiter")
-			}
-			time.Sleep(10 * time.Millisecond)
-			assert.Equal(t, int32(2), sends.Load(), "a lost retry must not re-arm")
+				// In particular cancel() only signals the waiter. It must actually
+				// claim the transaction before the blocked write returns.
+				select {
+				case got := <-result:
+					if wantErr == nil {
+						require.NoError(t, got.err)
+						assert.Same(t, response, got.msg)
+					} else {
+						require.ErrorIs(t, got.err, wantErr)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("claim did not wake the waiter while retry was blocked")
+				}
+				gate.release()
+				synctest.Wait()
+				// The firing timer is spent. A newly armed timer would still
+				// be stoppable here, before virtual time advances again.
+				if entry.timer != nil {
+					assert.False(t, entry.timer.Stop(), "claimed retry rearmed its timer")
+				}
+				time.Sleep(2 * time.Millisecond)
+				synctest.Wait()
+				assert.Equal(t, int32(2), sends.Load())
+			})
 		})
 	}
 }
@@ -409,23 +435,27 @@ func TestTransactionRegistryFireAndForgetRetiresOnEveryTerminalPath(t *testing.T
 	})
 
 	t.Run("exhaustion", func(t *testing.T) {
-		request := stun.MustBuild(stun.TransactionID, stun.BindingRequest, transactionTestIntegrity())
-		var sends atomic.Int32
-		registry := NewTransactionRegistry(func(raw []byte) (int, error) {
-			sends.Add(1)
+		synctest.Test(t, func(t *testing.T) {
+			request := stun.MustBuild(stun.TransactionID, stun.BindingRequest, transactionTestIntegrity())
+			var sends atomic.Int32
+			registry := NewTransactionRegistry(func(raw []byte) (int, error) {
+				sends.Add(1)
 
-			return len(raw), nil
-		}, time.Millisecond)
+				return len(raw), nil
+			}, time.Millisecond)
 
-		err := registry.Start(request, transactionTestIntegrity())
-		require.NoError(t, err)
-		require.Eventually(t, func() bool {
-			performErr := registry.Start(request, transactionTestIntegrity())
-
-			return performErr == nil
-		}, time.Second, time.Millisecond, "exhaustion must retire fire-and-forget ownership")
-		assert.Equal(t, int32(8), sends.Load())
-		registry.AbortCurrent()
+			defer registry.AbortCurrent()
+			require.NoError(t, registry.Start(request, transactionTestIntegrity()))
+			// Seven sends at 0, 1, 3, 7, 15, 31 and 63 ms. The next deadline retires the ID.
+			time.Sleep(127*time.Millisecond - time.Nanosecond)
+			synctest.Wait()
+			require.Equal(t, int32(7), sends.Load())
+			require.ErrorIs(t, registry.Start(request, transactionTestIntegrity()), errTransactionAlreadyExists)
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			require.NoError(t, registry.Start(request, transactionTestIntegrity()), "exhaustion must retire fire-and-forget ownership")
+			assert.Equal(t, int32(8), sends.Load())
+		})
 	})
 }
 

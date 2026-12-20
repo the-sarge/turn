@@ -10,6 +10,7 @@ package turntest_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 	"testing"
@@ -31,6 +32,34 @@ const (
 
 func options() turntest.Options {
 	return turntest.Options{Realm: testRealm, Username: testUsername, Password: testPassword}
+}
+
+// Keep the pump alive through allocation cleanup, then interrupt ReadFrom
+// and join it before releasing the clients.
+func startClientPump(t *testing.T, conn net.PacketConn, handle func([]byte, net.Addr) error) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 1500)
+		for {
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					t.Errorf("client pump read: %v", err)
+				}
+				return
+			}
+			if err := handle(buf[:n], from); err != nil {
+				t.Errorf("client pump inbound: %v", err)
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		assert.NoError(t, conn.Close())
+		<-done
+	})
 }
 
 // startClient returns a client bound to srv with a running read pump; the
@@ -55,18 +84,7 @@ func startClient(t *testing.T, srv *turntest.Server) *turn.Client {
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 
-	go func() {
-		buf := make([]byte, 1500)
-		for {
-			n, from, readErr := conn.ReadFrom(buf)
-			if readErr != nil {
-				return
-			}
-			if handleErr := client.HandleInbound(buf[:n], from); handleErr != nil {
-				return
-			}
-		}
-	}()
+	startClientPump(t, conn, client.HandleInbound)
 
 	return client
 }
@@ -187,17 +205,12 @@ func TestSecondAllocateMismatch(t *testing.T) {
 
 	// One pump offers each datagram to both clients: the client that owns the
 	// transaction consumes it, the other's handle error is discarded.
-	go func() {
-		buf := make([]byte, 1500)
-		for {
-			n, from, readErr := conn.ReadFrom(buf)
-			if readErr != nil {
-				return
-			}
-			_ = first.HandleInbound(buf[:n], from)
-			_ = second.HandleInbound(buf[:n], from)
-		}
-	}()
+	startClientPump(t, conn, func(raw []byte, from net.Addr) error {
+		_ = first.HandleInbound(raw, from)
+		_ = second.HandleInbound(raw, from)
+
+		return nil
+	})
 
 	alloc, err := first.Allocate(context.Background())
 	require.NoError(t, err)
