@@ -281,7 +281,7 @@ func TestAllocateRejectsConcurrentCallerWithoutNetworkOutput(t *testing.T) {
 		require.Fail(t, "first Allocate write never blocked")
 	}
 
-	secondCtx, cancelSecond := context.WithTimeout(context.Background(), time.Second)
+	secondCtx, cancelSecond := context.WithCancel(context.Background())
 	defer cancelSecond()
 	secondResult := start(secondCtx)
 	select {
