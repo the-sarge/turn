@@ -575,6 +575,12 @@ func TestAllocateCancelProducerRace(t *testing.T) {
 
 	select {
 	case <-conn.blocked:
+		// The retry runs outside callers. Observe its write even if a later assertion fails.
+		defer func() {
+			release()
+			awaitWrite(t, conn, 2)
+			require.Equal(t, int32(2), conn.recordedCount())
+		}()
 	case <-time.After(5 * time.Second):
 		require.Fail(t, "retransmit write never started")
 	}
@@ -621,10 +627,6 @@ func TestAllocateCancelProducerRace(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		assert.Fail(t, "HandleInbound blocked behind an in-flight retransmit write")
 	}
-
-	release()
-	awaitWrite(t, conn, 2)
-	require.Equal(t, int32(2), conn.recordedCount())
 }
 
 func TestAllocateCancelVsClientClose(t *testing.T) {
