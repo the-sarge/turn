@@ -52,6 +52,14 @@ func newObserverConn() *observerConn {
 	}
 }
 
+// Start blocking at the given write. Release on early exits as well as
+// at the explicit test checkpoint, before joining callers or the client.
+func (o *observerConn) blockWrites(from int32) func() {
+	o.blockFrom = from
+
+	return sync.OnceFunc(func() { close(o.gate) })
+}
+
 func (o *observerConn) WriteTo(p []byte, to net.Addr) (int, error) {
 	n := o.admittedWrites.Add(1)
 	if o.blockFrom > 0 && n >= o.blockFrom {

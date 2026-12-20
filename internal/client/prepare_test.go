@@ -201,6 +201,22 @@ func requirePermissionRefresh(t *testing.T, h *prepareHarness) {
 	require.NoError(t, attempt.result())
 }
 
+// PreparePeer checks Err at entry and again when the manager is full.
+// Interrupt at the latter check, after the permission wait has succeeded.
+type capacityContext struct {
+	context.Context
+	checks    atomic.Int32
+	interrupt func()
+}
+
+func (c *capacityContext) Err() error {
+	if c.checks.Add(1) == 2 {
+		c.interrupt()
+	}
+
+	return c.Context.Err()
+}
+
 func fillBindingManager(t *testing.T, mgr *bindingManager) {
 	t.Helper()
 
@@ -436,65 +452,42 @@ func TestPreparePeer(t *testing.T) {
 		assert.False(t, found)
 	})
 
-	t.Run("capacity exhaustion preserves cancellation after permission", func(t *testing.T) {
-		harness := newPrepareHarness(t, false)
-		fillBindingManager(t, harness.conn.bindingMgr)
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"cancellation", errors.New("caller canceled at capacity")}, //nolint:err113 // Test-local cause.
+		{"closure", net.ErrClosed},
+	} {
+		t.Run("capacity exhaustion preserves "+tc.name+" after permission", func(t *testing.T) {
+			harness := newPrepareHarness(t, false)
+			fillBindingManager(t, harness.conn.bindingMgr)
 
-		harness.conn.bindingMgr.mutex.Lock()
-		managerLocked := true
-		defer func() {
-			if managerLocked {
-				harness.conn.bindingMgr.mutex.Unlock()
-			}
-		}()
+			ctx, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			interrupted := false
+			observed := &capacityContext{Context: ctx, interrupt: func() {
+				_, attempt, fresh := harness.conn.permMap.beginOrJoin(harness.peer)
+				require.False(t, fresh)
+				require.Nil(t, attempt, "permission must already be confirmed")
+				interrupted = true
+				if errors.Is(tc.want, net.ErrClosed) {
+					require.NoError(t, harness.conn.Close())
+				} else {
+					cancel(tc.want)
+				}
+			}}
 
-		ctx, cancel := context.WithCancelCause(context.Background())
-		cause := errors.New("caller canceled while capacity was contended") //nolint:err113 // Test-local cause.
-		result := make(chan error, 1)
-		go func() { result <- harness.conn.PreparePeer(ctx, harness.peer) }()
-
-		require.Eventually(t, func() bool {
-			return harness.permCount.Load() == 1
-		}, 5*time.Second, 10*time.Millisecond)
-		cancel(cause)
-		harness.conn.bindingMgr.mutex.Unlock()
-		managerLocked = false
-
-		require.ErrorIs(t, <-result, cause)
-		assert.Equal(t, int32(0), harness.bindCount.Load())
-		assert.Len(t, harness.conn.bindingMgr.all(), maxChannelBindings)
-		_, found := harness.conn.bindingMgr.findByAddr(harness.peer)
-		assert.False(t, found)
-	})
-
-	t.Run("capacity exhaustion preserves closure after permission", func(t *testing.T) {
-		harness := newPrepareHarness(t, false)
-		fillBindingManager(t, harness.conn.bindingMgr)
-
-		harness.conn.bindingMgr.mutex.Lock()
-		managerLocked := true
-		defer func() {
-			if managerLocked {
-				harness.conn.bindingMgr.mutex.Unlock()
-			}
-		}()
-
-		result := make(chan error, 1)
-		go func() { result <- harness.conn.PreparePeer(context.Background(), harness.peer) }()
-
-		require.Eventually(t, func() bool {
-			return harness.permCount.Load() == 1
-		}, 5*time.Second, 10*time.Millisecond)
-		require.NoError(t, harness.conn.Close())
-		harness.conn.bindingMgr.mutex.Unlock()
-		managerLocked = false
-
-		require.ErrorIs(t, <-result, net.ErrClosed)
-		assert.Equal(t, int32(0), harness.bindCount.Load())
-		assert.Len(t, harness.conn.bindingMgr.all(), maxChannelBindings)
-		_, found := harness.conn.bindingMgr.findByAddr(harness.peer)
-		assert.False(t, found)
-	})
+			err := harness.conn.PreparePeer(observed, harness.peer)
+			require.True(t, interrupted, "PreparePeer returned before the capacity decision: %v", err)
+			require.ErrorIs(t, err, tc.want)
+			assert.Equal(t, int32(1), harness.permCount.Load())
+			assert.Zero(t, harness.bindCount.Load())
+			assert.Len(t, harness.conn.bindingMgr.all(), maxChannelBindings)
+			_, found := harness.conn.bindingMgr.findByAddr(harness.peer)
+			assert.False(t, found)
+		})
+	}
 
 	t.Run("cancellation and closure retain their pre-binding outcomes", func(t *testing.T) {
 		t.Run("cancellation", func(t *testing.T) {

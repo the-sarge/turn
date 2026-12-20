@@ -100,8 +100,9 @@ func TestAllocationPeerAliasCanonicalizes(t *testing.T) {
 
 // scriptInvalidRelayedServer answers Allocate requests on serverSock with a
 // 401 challenge and then a success carrying an uncanonicalizable relayed
-// address, and reports each observed Refresh lifetime on refreshLifetime.
-func scriptInvalidRelayedServer(serverSock net.PacketConn, refreshLifetime chan<- time.Duration) {
+// address. Only the first Refresh matters. Its one buffered send can
+// complete even if the caller has already left the test.
+func scriptInvalidRelayedServer(serverSock net.PacketConn, firstRefresh chan<- []byte) {
 	buf := make([]byte, 1500)
 	for {
 		n, from, readErr := serverSock.ReadFrom(buf)
@@ -134,10 +135,9 @@ func scriptInvalidRelayedServer(serverSock net.PacketConn, refreshLifetime chan<
 			}
 			_, _ = serverSock.WriteTo(res.Raw, from)
 		case stun.MethodRefresh:
-			var lifetime proto.Lifetime
-			if getErr := lifetime.GetFrom(msg); getErr == nil {
-				refreshLifetime <- lifetime.Duration
-			}
+			firstRefresh <- msg.Raw
+
+			return
 		default: // The scripted exchange sends nothing else.
 		}
 	}
@@ -150,14 +150,20 @@ func scriptInvalidRelayedServer(serverSock net.PacketConn, refreshLifetime chan<
 func TestAllocateRejectsInvalidRelayedAddress(t *testing.T) {
 	serverSock, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	require.NoError(t, err)
-	defer serverSock.Close()
+	firstRefresh := make(chan []byte, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		scriptInvalidRelayedServer(serverSock, firstRefresh)
+	}()
+	t.Cleanup(func() {
+		assert.NoError(t, serverSock.Close())
+		<-done
+	})
+
 	clientSock, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	require.NoError(t, err)
-	defer clientSock.Close()
-
-	refreshLifetime := make(chan time.Duration, 4)
-
-	go scriptInvalidRelayedServer(serverSock, refreshLifetime)
+	t.Cleanup(func() { closeE2EResource(t, clientSock) })
 
 	turnClient, err := NewClient(&ClientConfig{
 		Conn:     clientSock,
@@ -174,9 +180,8 @@ func TestAllocateRejectsInvalidRelayedAddress(t *testing.T) {
 	assert.Nil(t, alloc)
 
 	select {
-	case lifetime := <-refreshLifetime:
-		assert.Equal(t, time.Duration(0), lifetime,
-			"the rejected allocation must be released with a lifetime-0 Refresh")
+	case raw := <-firstRefresh:
+		requireRefreshLifetime(t, raw, 0)
 	case <-time.After(5 * time.Second):
 		assert.Fail(t, "no deallocate Refresh observed for the rejected allocation")
 	}
