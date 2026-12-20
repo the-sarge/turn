@@ -28,16 +28,15 @@ func (p EvenPort) String() string {
 }
 
 const (
-	evenPortSize = 1
-	firstBitSet  = (1 << 8) - 1 // 0b100000000
+	evenPortSize    = 1
+	reservePortMask = 0x80
 )
 
 // AddTo adds EVEN-PORT to message.
 func (p EvenPort) AddTo(m *stun.Message) error {
 	v := make([]byte, evenPortSize)
 	if p.ReservePort {
-		// Set first bit to 1.
-		v[0] = firstBitSet
+		v[0] = reservePortMask
 	}
 	m.Add(stun.AttrEvenPort, v)
 
@@ -53,9 +52,7 @@ func (p *EvenPort) GetFrom(m *stun.Message) error {
 	if err = stun.CheckSize(stun.AttrEvenPort, len(v), evenPortSize); err != nil {
 		return err
 	}
-	if v[0]&firstBitSet > 0 {
-		p.ReservePort = true
-	}
+	p.ReservePort = v[0]&reservePortMask != 0
 
 	return nil
 }
