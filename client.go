@@ -247,8 +247,8 @@ func (c *Client) sendAllocateRequest(ctx context.Context, protocol proto.Protoco
 // Allocate requests a UDP relay allocation from the configured server and
 // returns it as an Allocation. The server-reported relayed address is
 // canonicalized once here and becomes authoritative for RelayedAddr; if it
-// cannot be canonicalized, the allocation is released with a lifetime-0
-// Refresh and Allocate returns ErrInvalidRelayedAddress.
+// cannot be canonicalized, Allocate attempts a lifetime-zero Refresh and
+// returns ErrInvalidRelayedAddress even if the release attempt fails.
 //
 // Only an Allocate 401 challenge with nonempty REALM and NONCE completes the
 // initial unauthenticated exchange. Responses to authenticated requests,
@@ -259,15 +259,15 @@ func (c *Client) sendAllocateRequest(ctx context.Context, protocol proto.Protoco
 // returning a *stun.TurnError, even when the server supports signing.
 //
 // A success response reporting zero remaining lifetime is terminal: Allocate
-// emits one lifetime-0 Release and returns no Allocation with
-// ErrAllocationRefreshFailed; it never publishes the terminal connection.
+// attempts a lifetime-zero Refresh and returns ErrAllocationRefreshFailed
+// without publishing an Allocation.
 //
 // Each transaction starts with a synchronous socket write. Canceling ctx
 // cannot interrupt a blocked write. The caller must unblock the socket I/O.
-// While waiting for a response, Allocate returns context.Cause(ctx) promptly
-// on cancellation. Canceling ctx affects only this caller. If Client.Close
-// aborts the transaction first, the error wrapping net.ErrClosed takes
-// precedence over cancellation.
+// If cancellation wins the wait for a response, Allocate promptly returns
+// context.Cause(ctx). Otherwise the transaction result stands. If Client.Close
+// aborts the wait first, the error wraps net.ErrClosed. A successful response
+// can also win the race. Close any returned Allocation even if ctx is canceled.
 //
 // Cancellation after a request leaves the socket may orphan a server-side
 // allocation until it expires. Retrying on the same Conn may then yield

@@ -22,9 +22,9 @@ See the [changelog](CHANGELOG.md) for release notes and the [release runbook](do
 4. Call `client.Allocate(ctx)` to obtain an [`*turn.Allocation`](allocation.go). Use `alloc.RelayedAddr()` to get the address peers can send to.
 5. Wait for `alloc.PreparePeer(ctx, peer)` to succeed for each peer address and port before calling `alloc.WriteTo(payload, peer)`. Writing to an unprepared peer on a live allocation returns `turn.ErrNotPrepared`. If a prepared binding expires or fails, the write returns the cause. Writes use ChannelData exclusively and never fall back to Send indications.
 6. Read relayed datagrams with `alloc.ReadFrom(p)`. It returns the payload length and the peer's canonical `netip.AddrPort` on success.
-7. Call `alloc.Close()` to request release of the relay. You must interrupt any blocked socket I/O, including writes that prevent `Close` from returning. When you finish with the socket, close it to unblock the receive loop and wait for the loop to exit.
+7. Before calling `alloc.Close()`, arrange to interrupt blocked socket I/O independently, for example with a write deadline. Otherwise a blocked write can prevent `Close` from returning. Call `alloc.Close()` to request release of the relay. When you finish with the socket, close it to unblock the receive loop and wait for the loop to exit.
 
-`client.Close()` aborts current transactions and leaves the allocation and socket under your control. The library returns [typed errors](errors.go) without logging them. Use `errors.Is(err, net.ErrClosed)` to detect closure.
+`client.Close()` aborts current transactions. Aborting a refresh can cause the allocation to close itself. You still own the socket and must call `alloc.Close()` to wait for allocation workers to finish. The library returns [typed errors](errors.go) without logging them. Use `errors.Is(err, net.ErrClosed)` to detect closure.
 
 ## Test fixture
 

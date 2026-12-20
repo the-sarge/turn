@@ -21,14 +21,17 @@ var ErrClosed = net.ErrClosed
 // validation.
 var ErrTransactionTimeout = client.ErrTransactionTimeout
 
-// ErrAllocationRefreshFailed reports a terminal allocation-lifetime result:
-// zero remaining lifetime, an exhausted refresh transaction, a well-formed
-// non-438 error response, or stale-nonce retry exhaustion. If the initial
-// lifetime is zero, Allocate returns no Allocation. On refresh failure, a
-// live allocation seals itself and wakes pending waiters. PreparePeer,
-// WriteTo, and ReadFrom report closure with an error wrapping both ErrClosed
-// and the recorded cause. ReadFrom may still return queued data. The first
-// Allocation.Close returns the cause. Later calls return ErrClosed.
+// ErrAllocationRefreshFailed reports zero remaining lifetime or a refresh
+// failure that seals the allocation. Examples include a socket write error,
+// an unreadable lifetime, a timeout, a server rejection, or exhaustion of
+// stale-nonce retries.
+//
+// If the initial lifetime is zero, Allocate returns no Allocation. On
+// refresh failure, a live allocation seals itself and wakes pending waiters.
+// PreparePeer, WriteTo, and ReadFrom report closure with an error wrapping
+// both ErrClosed and the recorded cause. ReadFrom may still return queued
+// data. The first Allocation.Close returns the cause. Later calls return
+// ErrClosed.
 var ErrAllocationRefreshFailed = client.ErrAllocationRefreshFailed
 
 // ErrPermissionRefreshFailed reports a permission refresh that kept failing
@@ -60,8 +63,8 @@ var ErrAlreadyAllocated = errors.New("turn: already allocated")
 var ErrInvalidPeer = errors.New("turn: invalid peer address")
 
 // ErrInvalidRelayedAddress reports that the server's Allocate success carried
-// a relayed transport address that cannot be canonicalized. The allocation is
-// released with a lifetime-0 Refresh before Allocate returns this error.
+// a relayed transport address that cannot be canonicalized. Allocate
+// attempts a lifetime-zero Refresh before returning this error.
 var ErrInvalidRelayedAddress = errors.New("turn: server reported an invalid relayed address")
 
 var (
