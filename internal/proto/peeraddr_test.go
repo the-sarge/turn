@@ -28,8 +28,11 @@ func TestPeerAddress(t *testing.T) {
 	decoded := new(stun.Message)
 
 	_, err := decoded.Write(m.Raw)
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	require.True(t, decoded.Contains(stun.AttrXORPeerAddress))
 
 	var aGot PeerAddress
-	assert.NoError(t, aGot.GetFrom(decoded))
+	require.NoError(t, aGot.GetFrom(decoded))
+	assert.True(t, a.IP.Equal(aGot.IP), "got IP %v, want %v", aGot.IP, a.IP)
+	assert.Equal(t, a.Port, aGot.Port)
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -292,41 +293,85 @@ func TestUDPConnDecodedDeliveryQueueAndSealDispositions(t *testing.T) {
 	conn := newInboundDeliveryConn(t)
 	bound := requireBinding(t, conn.bindingMgr, peer)
 
-	conn.HandleDataIndication([]byte("before seal"), peer)
-	require.Len(t, conn.readCh, 1)
+	other := netip.MustParseAddrPort("192.0.2.31:7001")
+	conn.HandleDataIndication([]byte("first"), other)
+	require.True(t, conn.HandleChannelData([]byte("second"), bound.number))
+	require.Len(t, conn.readCh, 2)
 	require.NoError(t, conn.Close())
-	assert.Len(t, conn.readCh, 1, "seal must preserve data queued before its linearization point")
+	require.Len(t, conn.readCh, 2, "seal must preserve queued data")
 
 	conn.HandleDataIndication([]byte("late indication"), peer)
 	assert.True(t, conn.HandleChannelData([]byte("late known channel"), bound.number))
 	assert.True(t, conn.HandleChannelData([]byte("late unknown channel"), bound.number+1))
-	assert.Len(t, conn.readCh, 1, "delivery after seal must not queue data")
+
+	// ReadFrom may choose closure even with data ready. Inspect the queue
+	// directly to check that neither seal nor late delivery changed it.
+	require.Len(t, conn.readCh, 2)
+	for _, want := range []inboundData{
+		{data: []byte("first"), from: other},
+		{data: []byte("second"), from: peer},
+	} {
+		select {
+		case got := <-conn.readCh:
+			require.NotNil(t, got)
+			assert.Equal(t, want.from, got.from)
+			assert.Equal(t, want.data, got.data)
+		default:
+			t.Fatalf("missing queued datagram from %v", want.from)
+		}
+	}
 }
 
 func TestUDPConnDecodedDeliveryDropsWhenQueueIsFull(t *testing.T) {
-	peer := netip.MustParseAddrPort("192.0.2.40:8000")
-	conn := newInboundDeliveryConn(t)
-	bound := requireBinding(t, conn.bindingMgr, peer)
-	for range cap(conn.readCh) {
-		conn.readCh <- &inboundData{data: []byte("existing"), from: peer}
+	peers := []netip.AddrPort{
+		netip.MustParseAddrPort("192.0.2.40:8000"),
+		netip.MustParseAddrPort("192.0.2.41:8001"),
 	}
+	conn := newInboundDeliveryConn(t)
+	bound := requireBinding(t, conn.bindingMgr, peers[0])
+	size := cap(conn.readCh)
+	require.Positive(t, size)
+	for i := range size {
+		conn.HandleDataIndication([]byte(strconv.Itoa(i)), peers[i%len(peers)])
+	}
+	require.Len(t, conn.readCh, size)
 
-	conn.HandleDataIndication([]byte("dropped indication"), peer)
+	conn.HandleDataIndication([]byte("dropped indication"), peers[0])
 	assert.True(t, conn.HandleChannelData([]byte("dropped known channel"), bound.number),
 		"a known channel remains handled when its payload is dropped")
 	assert.False(t, conn.HandleChannelData([]byte("unknown channel"), bound.number+1))
-	assert.Len(t, conn.readCh, cap(conn.readCh))
+
+	buf := make([]byte, 32)
+	for i := range size {
+		require.Len(t, conn.readCh, size-i)
+		n, from, err := conn.ReadFrom(buf)
+		require.NoError(t, err)
+		require.Equal(t, strconv.Itoa(i), string(buf[:n]), "queue position %d", i)
+		require.Equal(t, peers[i%len(peers)], from, "queue position %d", i)
+	}
+	assert.Empty(t, conn.readCh)
 }
 
 func TestUDPConnDecodedDeliveryPreservesShortBufferError(t *testing.T) {
 	conn := newInboundDeliveryConn(t)
+	markerPeer := netip.MustParseAddrPort("192.0.2.51:9001")
 	conn.HandleDataIndication([]byte("payload"), netip.MustParseAddrPort("192.0.2.50:9000"))
+	conn.HandleDataIndication([]byte("end"), markerPeer)
+	require.Len(t, conn.readCh, 2)
 
-	n, from, err := conn.ReadFrom(make([]byte, 3))
-
+	buf := make([]byte, 3)
+	n, from, err := conn.ReadFrom(buf)
 	require.ErrorIs(t, err, io.ErrShortBuffer)
 	assert.Zero(t, n)
 	assert.Equal(t, netip.AddrPort{}, from)
+	assert.Equal(t, "pay", string(buf))
+
+	require.Len(t, conn.readCh, 1, "only the marker should remain")
+	n, from, err = conn.ReadFrom(buf)
+	require.NoError(t, err)
+	assert.Equal(t, "end", string(buf[:n]))
+	assert.Equal(t, markerPeer, from)
+	assert.Empty(t, conn.readCh)
 }
 
 func assertRequestShape(
