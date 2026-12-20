@@ -258,9 +258,9 @@ func (c *Client) sendAllocateRequest(ctx context.Context, protocol proto.Protoco
 // the nonce. Wrong-password 401 responses can likewise time out instead of
 // returning a *stun.TurnError, even when the server supports signing.
 //
-// A success response reporting zero remaining lifetime is terminal: Allocate
-// attempts a lifetime-zero Refresh and returns ErrAllocationRefreshFailed
-// without publishing an Allocation.
+// If an otherwise valid success response reports zero remaining lifetime,
+// Allocate attempts a lifetime-zero Refresh and returns
+// ErrAllocationRefreshFailed without publishing an Allocation.
 //
 // Each transaction starts with a synchronous socket write. Canceling ctx
 // cannot interrupt a blocked write. The caller must unblock the socket I/O.
