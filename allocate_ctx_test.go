@@ -255,51 +255,60 @@ func TestSendAllocateRequestReturnsAllocationInputs(t *testing.T) {
 }
 
 func TestAllocateRejectsConcurrentCallerWithoutNetworkOutput(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		conn := newObserverConn()
-		cl := newObservedClient(t, conn)
-		release := conn.blockWrites(1)
-		defer release()
+	// Admission must time out even if the second caller is stuck on the
+	// client mutex, which would prevent a virtual clock from advancing.
+	conn := newObserverConn()
+	cl := newObservedClient(t, conn)
+	release := conn.blockWrites(1)
+	defer release()
 
-		firstCtx, cancelFirst := context.WithCancelCause(context.Background())
-		defer cancelFirst(nil)
-		firstResult := startObservedAllocate(cl, firstCtx)
+	start := func(ctx context.Context) <-chan allocateResult {
+		result := startObservedAllocate(cl, ctx)
+		// After deferred cancellation and release, join even if the test
+		// failed before receiving the result. A consumed result is closed.
+		t.Cleanup(func() { <-result })
 
-		select {
-		case <-conn.blocked:
-		case <-time.After(5 * time.Second):
-			require.Fail(t, "first Allocate write never blocked")
-		}
+		return result
+	}
 
-		secondCtx, cancelSecond := context.WithTimeout(context.Background(), time.Second)
-		defer cancelSecond()
-		secondResult := startObservedAllocate(cl, secondCtx)
-		select {
-		case outcome := <-secondResult:
-			assert.Nil(t, outcome.alloc)
-			assert.Equal(t, ErrAlreadyAllocated, outcome.err)
-		case <-time.After(2 * time.Second):
-			require.Fail(t, "concurrent Allocate did not reject promptly")
-		}
-		assert.Equal(t, int32(1), conn.admittedWrites.Load(), "rejected concurrent Allocate must not write")
+	firstCtx, cancelFirst := context.WithCancelCause(context.Background())
+	defer cancelFirst(nil)
+	firstResult := start(firstCtx)
 
-		cause := errors.New("finish first Allocate") //nolint:err113 // test-local cause
-		cancelFirst(cause)
-		release()
-		select {
-		case outcome := <-firstResult:
-			assert.Nil(t, outcome.alloc)
-			require.ErrorIs(t, outcome.err, cause)
-		case <-time.After(2 * time.Second):
-			require.Fail(t, "first Allocate did not return after cancellation")
-		}
-		requests := newRequestReader(conn)
-		requests.awaitAllocate(t, false)
-		retryResult := startObservedAllocate(cl, context.Background())
-		retry := completeObservedAllocate(t, cl, requests, retryResult)
-		assert.NoError(t, requests.finish())
-		require.NoError(t, retry.Close())
-	})
+	select {
+	case <-conn.blocked:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "first Allocate write never blocked")
+	}
+
+	secondCtx, cancelSecond := context.WithTimeout(context.Background(), time.Second)
+	defer cancelSecond()
+	secondResult := start(secondCtx)
+	select {
+	case outcome := <-secondResult:
+		assert.Nil(t, outcome.alloc)
+		assert.Equal(t, ErrAlreadyAllocated, outcome.err)
+	case <-time.After(2 * time.Second):
+		require.Fail(t, "concurrent Allocate did not reject promptly")
+	}
+	assert.Equal(t, int32(1), conn.admittedWrites.Load(), "rejected concurrent Allocate must not write")
+
+	cause := errors.New("finish first Allocate") //nolint:err113 // test-local cause
+	cancelFirst(cause)
+	release()
+	select {
+	case outcome := <-firstResult:
+		assert.Nil(t, outcome.alloc)
+		require.ErrorIs(t, outcome.err, cause)
+	case <-time.After(2 * time.Second):
+		require.Fail(t, "first Allocate did not return after cancellation")
+	}
+	requests := newRequestReader(conn)
+	requests.awaitAllocate(t, false)
+	retryResult := start(t.Context())
+	retry := completeObservedAllocate(t, cl, requests, retryResult)
+	assert.NoError(t, requests.finish())
+	require.NoError(t, retry.Close())
 }
 
 func TestAllocateRejectsLiveAllocationAndAllowsAllocateAfterClose(t *testing.T) {

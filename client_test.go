@@ -9,6 +9,7 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -275,6 +276,28 @@ func readAllocation(t *testing.T, allocation *Allocation, size int) allocationRe
 	}
 }
 
+func prepareInboundChannel(t *testing.T, turnClient *Client, peer netip.AddrPort) (*Allocation, proto.ChannelNumber) {
+	t.Helper()
+
+	var channel proto.ChannelNumber
+	var decodeErr error
+	var firstBind sync.Once
+	script := &scriptedAllocationScript{
+		onDeallocated: func() { turnClient.setRelayedUDPConn(nil) },
+		onChannelBind: func(msg *stun.Message) {
+			// A later refresh must not replace the initial bind observation.
+			firstBind.Do(func() { decodeErr = channel.GetFrom(msg) })
+		},
+	}
+	allocation, conn := newScriptedAllocation(t, script)
+	turnClient.setRelayedUDPConn(conn)
+	require.NoError(t, allocation.PreparePeer(context.Background(), peer))
+	require.NoError(t, decodeErr)
+	require.True(t, channel.Valid(), "expected ChannelBind to supply a valid channel")
+
+	return allocation, channel
+}
+
 func TestHandleInboundDeliversDecodedPeerDataThroughAllocation(t *testing.T) {
 	t.Run("Data indication", func(t *testing.T) {
 		server := netip.MustParseAddrPort("192.0.2.1:3478")
@@ -304,17 +327,7 @@ func TestHandleInboundDeliversDecodedPeerDataThroughAllocation(t *testing.T) {
 		server := netip.MustParseAddrPort("192.0.2.1:3478")
 		peer := netip.MustParseAddrPort("198.51.100.10:5000")
 		turnClient := &Client{server: server}
-		var channel proto.ChannelNumber
-		var decodeErr error
-		script := &scriptedAllocationScript{
-			onDeallocated: func() { turnClient.setRelayedUDPConn(nil) },
-			onChannelBind: func(msg *stun.Message) { decodeErr = channel.GetFrom(msg) },
-		}
-		allocation, conn := newScriptedAllocation(t, script)
-		turnClient.setRelayedUDPConn(conn)
-		require.NoError(t, allocation.PreparePeer(context.Background(), peer))
-		require.NoError(t, decodeErr)
-		require.True(t, channel.Valid(), "expected ChannelBind to supply a valid channel")
+		allocation, channel := prepareInboundChannel(t, turnClient, peer)
 		payload := []byte("channel payload")
 		raw := buildChannelData(payload, channel)
 
@@ -377,17 +390,9 @@ func TestHandleInboundSilentlyDiscardsDecodedPeerDataThroughStaleSealedAllocatio
 	server := netip.MustParseAddrPort("192.0.2.1:3478")
 	peer := netip.MustParseAddrPort("198.51.100.10:5000")
 	turnClient := &Client{server: server}
-	var channel proto.ChannelNumber
-	var decodeErr error
-	script := &scriptedAllocationScript{
-		onDeallocated: func() { turnClient.setRelayedUDPConn(nil) },
-		onChannelBind: func(msg *stun.Message) { decodeErr = channel.GetFrom(msg) },
-	}
-	allocation, conn := newScriptedAllocation(t, script)
-	turnClient.setRelayedUDPConn(conn)
-	require.NoError(t, allocation.PreparePeer(context.Background(), peer))
-	require.NoError(t, decodeErr)
-	require.True(t, channel.Valid(), "expected ChannelBind to supply a valid channel")
+	_, channel := prepareInboundChannel(t, turnClient, peer)
+	conn := turnClient.relayedUDPConn()
+	require.NotNil(t, conn)
 	require.NoError(t, conn.Close())
 	turnClient.setRelayedUDPConn(conn)
 

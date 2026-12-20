@@ -48,7 +48,7 @@ func newObserverConn() *observerConn {
 	return &observerConn{
 		localAddr: &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 5555},
 		gate:      make(chan struct{}),
-		blocked:   make(chan struct{}, 8),
+		blocked:   make(chan struct{}),
 	}
 }
 
@@ -63,7 +63,9 @@ func (o *observerConn) blockWrites(from int32) func() {
 func (o *observerConn) WriteTo(p []byte, to net.Addr) (int, error) {
 	n := o.admittedWrites.Add(1)
 	if o.blockFrom > 0 && n >= o.blockFrom {
-		o.blocked <- struct{}{}
+		if n == o.blockFrom {
+			close(o.blocked)
+		}
 		<-o.gate
 	}
 	o.mu.Lock()
@@ -267,6 +269,7 @@ type allocateResult struct {
 func startObservedAllocate(cl *Client, ctx context.Context) <-chan allocateResult {
 	result := make(chan allocateResult, 1)
 	go func() {
+		defer close(result)
 		alloc, err := cl.Allocate(ctx)
 		result <- allocateResult{alloc: alloc, err: err}
 	}()
