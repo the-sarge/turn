@@ -43,7 +43,7 @@ A peer for which the client's allocation holds a confirmed permission and channe
 _Avoid_: Bound peer, ready peer
 
 **Terminal cause**:
-The first error that sealed an allocation, whether the caller closed it or the allocation sealed itself; every later operation reports it.
+The failure an allocation records when it seals itself. Caller-initiated closure records no terminal cause. Each method defines how it reports closure.
 _Avoid_: Close reason
 
 **Attempt**:
@@ -55,5 +55,5 @@ The client's own record of whether a permission or channel binding can be relied
 _Avoid_: Status, state
 
 **Release**:
-The lifetime-zero Refresh that ends an allocation on the server; emitted exactly once per allocation.
+The lifetime-zero Refresh transaction that asks the server to end an allocation. The client attempts to start it once when the allocation seals. The transaction may retransmit the request. A successful send does not guarantee receipt.
 _Avoid_: Teardown

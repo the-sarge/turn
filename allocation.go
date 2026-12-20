@@ -49,12 +49,19 @@ func (a *Allocation) PreparePeer(ctx context.Context, peer netip.AddrPort) error
 	return a.conn.PreparePeer(ctx, canonical)
 }
 
-// ReadFrom reads one relayed datagram, copying the payload into p. It returns
-// the number of bytes copied and the canonical source peer, blocking until a
-// datagram arrives or the allocation closes. Datagrams arriving while the
-// receive queue is full are dropped, matching UDP semantics. Sealing does not
-// drain the queue: a datagram queued before sealing may still be returned,
-// with no priority guaranteed between queued data and closure. When closure
+// ReadFrom waits for a relayed datagram or allocation closure. Returning
+// a closure error can take longer if the initial release write blocks
+// (see Allocation.Close).
+// On success it copies the payload into p and returns the number of bytes
+// copied and the canonical source peer.
+//
+// If p is too small, ReadFrom copies the prefix that fits but returns zero
+// bytes, a zero netip.AddrPort, and io.ErrShortBuffer. The datagram is
+// consumed and cannot be read again.
+//
+// Datagrams arriving while the receive queue is full are dropped, matching
+// UDP semantics. Sealing leaves queued datagrams available to ReadFrom.
+// Neither queued data nor closure has priority. When closure
 // is selected, ReadFrom returns net.ErrClosed, wrapped with the terminal
 // cause when the allocation sealed itself (for example
 // ErrAllocationRefreshFailed).
@@ -78,18 +85,24 @@ func (a *Allocation) WriteTo(payload []byte, peer netip.AddrPort) (int, error) {
 	return a.conn.WriteTo(payload, canonical)
 }
 
-// Close seals the allocation and emits its lifetime-zero release to the
-// server. Sealing wakes blocked ReadFrom calls, subject to the queued-data
-// behavior documented on ReadFrom. Close returns only after allocation-owned
-// goroutines have finished. It never closes or deadlines the caller-owned
+// Close seals the allocation. The first seal attempts to start one
+// lifetime-zero Refresh transaction. The request may be retransmitted.
+// Close does not wait for confirmation that the server released the relay.
+// Sealing signals blocked ReadFrom calls. A read that selects closure
+// waits for the initial release write to finish before returning the error.
+// Queued data remains eligible as described on ReadFrom.
+//
+// Close waits for all allocation-owned goroutines to finish.
+// It never closes or deadlines the caller-owned
 // base socket: the caller must interrupt blocked socket I/O, including a
 // WriteTo already in progress or I/O needed for Close to finish.
 //
-// Close always joins, then returns: the lifetime-0 release error (or nil)
-// when this call performed the release — a socket-close cause satisfies
-// errors.Is(err, net.ErrClosed); the recorded terminal cause (for example
-// ErrAllocationRefreshFailed wrapping the underlying failure) when the
-// allocation had already sealed itself; net.ErrClosed on repeated calls.
+// If this call sealed the allocation, Close returns the error from starting
+// the release transaction, or nil. A socket-close cause satisfies
+// errors.Is(err, net.ErrClosed). If the allocation sealed itself, the first
+// Close returns the recorded cause, including any error starting the release
+// transaction. Later retransmission failures do not reach Close. Repeated
+// calls still wait for workers to finish and return net.ErrClosed.
 func (a *Allocation) Close() error {
 	return a.conn.Close()
 }

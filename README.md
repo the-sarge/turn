@@ -2,19 +2,29 @@
 
 `the-sarge/turn` is GridSwarm's owned, single-purpose TURN client library. It provides the UDP allocation path used by wiremux and intentionally omits Pion TURN's server, TCP allocation, examples, and deployment surface.
 
-The public API is one idiom: callers provide a `net.PacketConn` and a canonical `netip.AddrPort` server address, allocate a UDP relay with `Client.Allocate(ctx)`, and receive an `*Allocation` — the one lifecycle object per allocation. `Allocation.PreparePeer(ctx, peer)` establishes deterministic permission and channel-binding readiness; after it succeeds, `Allocation.WriteTo` sends ChannelData over the confirmed binding (writes are prepared-only — there is no Send-indication fallback), `Allocation.ReadFrom` returns relayed datagrams with canonical `netip.AddrPort` sources, and `Allocation.Close` releases the relay. Failures are typed values (`ErrNotPrepared`, `ErrAllocationRefreshFailed`, `ErrChannelBindFailed`, and friends; closed-state errors match `errors.Is(err, net.ErrClosed)`); the library does not log.
-
 ## Install
 
-Pin an explicit version:
+This module requires Go 1.27 or later. Request an explicit version from your module directory.
 
 ```sh
 go get github.com/the-sarge/turn/v5@v5.3.3
 ```
 
-`v5.3.0-gs.1` is the last tag carrying the `-gs` pre-release suffix; later releases are plain semver tags (see [the plain-semver tags ADR](docs/adr/2026-08-20-plain-semver-tags.md)). Consumer upgrades stay deliberate because Go's minimal version selection never moves a pinned requirement on its own. This repository is an owned library rather than an upstream-compatible fork; API removal and divergence are expected between milestone versions.
+`v5.3.0-gs.1` is the last tag carrying the `-gs` pre-release suffix; later releases are plain semver tags (see [the plain-semver tags ADR](docs/adr/2026-08-20-plain-semver-tags.md)). Go selects the highest version required by your module graph, so another dependency can raise the selected version. This repository is an owned library rather than an upstream-compatible fork; API removal and divergence are expected between milestone versions.
 
 See the [changelog](CHANGELOG.md) for release notes and the [release runbook](docs/release.md) for publication steps.
+
+## Using the client
+
+1. For IPv4, open a UDP socket with `net.ListenPacket("udp4", ":0")`. The client chooses the relay family from the local UDP address. A wildcard `"udp"` socket that reports `::` requests an IPv6 relay even with an IPv4 server. You own this `net.PacketConn` for the lifetime of the client.
+2. Call `turn.NewClient` with a pointer to a [`turn.ClientConfig`](client.go) containing `Conn`, `Server`, `Username`, and `Password`. Set `Server` to a `netip.AddrPort` with a unicast IP literal, no zone, and a nonzero port. Use an unmapped IPv4 address for an IPv4 server.
+3. **Before calling `Allocate`, start a receive loop in a separate goroutine.** Size `buf` for a complete TURN datagram including framing (for example, 65,535 bytes). Read datagrams with `n, from, err := conn.ReadFrom(buf)`. Exit the loop when the socket closes. For each successful read, check that the UDP source has no zone and matches the server IP and port. Unmap IPv4-mapped IPv6 source addresses for the comparison. Pass each matching datagram and its original source to `client.HandleInbound(buf[:n], from)`. Keep the loop running to process replies, refreshes, and relayed data. Without it, even the first request can time out.
+4. Call `client.Allocate(ctx)` to obtain an [`*turn.Allocation`](allocation.go). Use `alloc.RelayedAddr()` to get the address peers can send to.
+5. Supply a zone-free unicast `netip.AddrPort` with a nonzero port for `peer`. The client unmaps IPv4-mapped IPv6 peers. Both preparation and writing reject invalid addresses with `turn.ErrInvalidPeer`. Wait for `alloc.PreparePeer(ctx, peer)` to succeed for each peer address and port before calling `alloc.WriteTo(payload, peer)`. Writing to a valid but unprepared peer on a live allocation returns `turn.ErrNotPrepared`. If a prepared binding expires or fails, the write returns the cause. Writes use ChannelData exclusively and never fall back to Send indications.
+6. Read relayed datagrams with `alloc.ReadFrom(p)`. It returns the payload length and the peer's canonical `netip.AddrPort` on success.
+7. Before calling `alloc.Close()`, arrange to interrupt blocked socket I/O independently, for example with a write deadline. Otherwise a blocked write can prevent `Close` from returning. Call `alloc.Close()` to request release of the relay. When you finish with the socket, close it to unblock the receive loop and wait for the loop to exit.
+
+`client.Close()` aborts current transactions. Aborting a refresh can cause the allocation to close itself. You still own the socket and must call `alloc.Close()` to wait for allocation workers to finish. The library returns [typed errors](errors.go) without logging them. A match on `errors.Is(err, net.ErrClosed)` can mean the allocation closed, a transaction was aborted, or the underlying socket closed.
 
 ## Test fixture
 

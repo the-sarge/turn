@@ -247,8 +247,8 @@ func (c *Client) sendAllocateRequest(ctx context.Context, protocol proto.Protoco
 // Allocate requests a UDP relay allocation from the configured server and
 // returns it as an Allocation. The server-reported relayed address is
 // canonicalized once here and becomes authoritative for RelayedAddr; if it
-// cannot be canonicalized, the allocation is released with a lifetime-0
-// Refresh and Allocate returns ErrInvalidRelayedAddress.
+// cannot be canonicalized, Allocate attempts a lifetime-zero Refresh and
+// returns ErrInvalidRelayedAddress even if the release attempt fails.
 //
 // Only an Allocate 401 challenge with nonempty REALM and NONCE completes the
 // initial unauthenticated exchange. Responses to authenticated requests,
@@ -258,17 +258,20 @@ func (c *Client) sendAllocateRequest(ctx context.Context, protocol proto.Protoco
 // the nonce. Wrong-password 401 responses can likewise time out instead of
 // returning a *stun.TurnError, even when the server supports signing.
 //
-// A success response reporting zero remaining lifetime is terminal: Allocate
-// emits one lifetime-0 Release and returns no Allocation with
-// ErrAllocationRefreshFailed; it never publishes the terminal connection.
+// If an otherwise valid success response reports zero remaining lifetime,
+// Allocate attempts a lifetime-zero Refresh and returns
+// ErrAllocationRefreshFailed without publishing an Allocation.
 //
-// Canceling ctx wakes only this caller: Allocate returns context.Cause(ctx)
-// promptly without touching the caller-owned socket. A cancellation that
-// lands after the request left the socket may orphan a server-side
-// allocation until its lifetime expires, and a retried Allocate on the same
-// Conn may then receive 437 Allocation Mismatch; use a fresh socket per
-// Allocate attempt. If the client is closed while Allocate waits, the closed
-// error (wrapping net.ErrClosed) takes precedence over cancellation.
+// Each transaction starts with a synchronous socket write. Canceling ctx
+// cannot interrupt a blocked write. The caller must unblock the socket I/O.
+// If cancellation wins the wait for a response, Allocate promptly returns
+// context.Cause(ctx). Otherwise the transaction result stands. If Client.Close
+// aborts the wait first, the error wraps net.ErrClosed. A successful response
+// can also win the race. Close any returned Allocation even if ctx is canceled.
+//
+// Cancellation after a request leaves the socket may orphan a server-side
+// allocation until it expires. Retrying on the same Conn may then yield
+// 437 Allocation Mismatch. Use a fresh socket per Allocate attempt.
 func (c *Client) Allocate(ctx context.Context) (*Allocation, error) {
 	if ctx == nil {
 		return nil, errNilContext
