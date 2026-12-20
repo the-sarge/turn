@@ -320,6 +320,11 @@ func TestUDPConnDecodedDeliveryQueueAndSealDispositions(t *testing.T) {
 			t.Fatalf("missing queued datagram from %v", want.from)
 		}
 	}
+	select {
+	case <-conn.readCh:
+		t.Fatal("drained queue must remain open and empty after seal")
+	default:
+	}
 }
 
 func TestUDPConnDecodedDeliveryDropsWhenQueueIsFull(t *testing.T) {
