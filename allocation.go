@@ -49,12 +49,17 @@ func (a *Allocation) PreparePeer(ctx context.Context, peer netip.AddrPort) error
 	return a.conn.PreparePeer(ctx, canonical)
 }
 
-// ReadFrom reads one relayed datagram, copying the payload into p. It returns
-// the number of bytes copied and the canonical source peer, blocking until a
-// datagram arrives or the allocation closes. Datagrams arriving while the
-// receive queue is full are dropped, matching UDP semantics. Sealing does not
-// drain the queue: a datagram queued before sealing may still be returned,
-// with no priority guaranteed between queued data and closure. When closure
+// ReadFrom blocks until a relayed datagram arrives or the allocation closes.
+// On success it copies the payload into p and returns the number of bytes
+// copied and the canonical source peer.
+//
+// If p is too small, ReadFrom copies the prefix that fits but returns zero
+// bytes, a zero netip.AddrPort, and io.ErrShortBuffer. The datagram is
+// consumed and cannot be read again.
+//
+// Datagrams arriving while the receive queue is full are dropped, matching
+// UDP semantics. Sealing leaves queued datagrams available to ReadFrom.
+// Neither queued data nor closure has priority. When closure
 // is selected, ReadFrom returns net.ErrClosed, wrapped with the terminal
 // cause when the allocation sealed itself (for example
 // ErrAllocationRefreshFailed).

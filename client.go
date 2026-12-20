@@ -262,13 +262,16 @@ func (c *Client) sendAllocateRequest(ctx context.Context, protocol proto.Protoco
 // emits one lifetime-0 Release and returns no Allocation with
 // ErrAllocationRefreshFailed; it never publishes the terminal connection.
 //
-// Canceling ctx wakes only this caller: Allocate returns context.Cause(ctx)
-// promptly without touching the caller-owned socket. A cancellation that
-// lands after the request left the socket may orphan a server-side
-// allocation until its lifetime expires, and a retried Allocate on the same
-// Conn may then receive 437 Allocation Mismatch; use a fresh socket per
-// Allocate attempt. If the client is closed while Allocate waits, the closed
-// error (wrapping net.ErrClosed) takes precedence over cancellation.
+// Each transaction starts with a synchronous socket write. Canceling ctx
+// cannot interrupt a blocked write. The caller must unblock the socket I/O.
+// While waiting for a response, Allocate returns context.Cause(ctx) promptly
+// on cancellation. Canceling ctx affects only this caller. If Client.Close
+// aborts the transaction first, the error wrapping net.ErrClosed takes
+// precedence over cancellation.
+//
+// Cancellation after a request leaves the socket may orphan a server-side
+// allocation until it expires. Retrying on the same Conn may then yield
+// 437 Allocation Mismatch. Use a fresh socket per Allocate attempt.
 func (c *Client) Allocate(ctx context.Context) (*Allocation, error) {
 	if ctx == nil {
 		return nil, errNilContext

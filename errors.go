@@ -23,10 +23,12 @@ var ErrTransactionTimeout = client.ErrTransactionTimeout
 
 // ErrAllocationRefreshFailed reports a terminal allocation-lifetime result:
 // zero remaining lifetime, an exhausted refresh transaction, a well-formed
-// non-438 error response, or stale-nonce retry exhaustion. Initial zero returns
-// no Allocation; an existing allocation seals itself, wakes pending waiters,
-// makes every subsequent operation return ErrClosed wrapped with this cause,
-// and makes the caller's Close return it.
+// non-438 error response, or stale-nonce retry exhaustion. If the initial
+// lifetime is zero, Allocate returns no Allocation. On refresh failure, a
+// live allocation seals itself and wakes pending waiters. PreparePeer,
+// WriteTo, and ReadFrom report closure with an error wrapping both ErrClosed
+// and the recorded cause. ReadFrom may still return queued data. The first
+// Allocation.Close returns the cause. Later calls return ErrClosed.
 var ErrAllocationRefreshFailed = client.ErrAllocationRefreshFailed
 
 // ErrPermissionRefreshFailed reports a permission refresh that kept failing
@@ -47,8 +49,9 @@ var ErrChannelBindingExpired = client.ErrChannelBindingExpired
 // a prepared binding or fail with zero network output.
 var ErrNotPrepared = client.ErrNotPrepared
 
-// ErrAlreadyAllocated is returned by Allocate when the client already owns a
-// live allocation. Close that allocation before allocating again.
+// ErrAlreadyAllocated means another Allocate call is in progress or the
+// client already owns a live allocation. Wait for any pending call to finish
+// and close any live allocation before allocating again.
 var ErrAlreadyAllocated = errors.New("turn: already allocated")
 
 // ErrInvalidPeer reports a peer address outside the canonical netip.AddrPort

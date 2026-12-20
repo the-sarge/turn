@@ -2,19 +2,29 @@
 
 `the-sarge/turn` is GridSwarm's owned, single-purpose TURN client library. It provides the UDP allocation path used by wiremux and intentionally omits Pion TURN's server, TCP allocation, examples, and deployment surface.
 
-The public API is one idiom: callers provide a `net.PacketConn` and a canonical `netip.AddrPort` server address, allocate a UDP relay with `Client.Allocate(ctx)`, and receive an `*Allocation` — the one lifecycle object per allocation. `Allocation.PreparePeer(ctx, peer)` establishes deterministic permission and channel-binding readiness; after it succeeds, `Allocation.WriteTo` sends ChannelData over the confirmed binding (writes are prepared-only — there is no Send-indication fallback), `Allocation.ReadFrom` returns relayed datagrams with canonical `netip.AddrPort` sources, and `Allocation.Close` releases the relay. Failures are typed values (`ErrNotPrepared`, `ErrAllocationRefreshFailed`, `ErrChannelBindFailed`, and friends; closed-state errors match `errors.Is(err, net.ErrClosed)`); the library does not log.
-
 ## Install
 
-Pin an explicit version:
+This module requires Go 1.27 or later. Request an explicit version from your module directory.
 
 ```sh
 go get github.com/the-sarge/turn/v5@v5.3.3
 ```
 
-`v5.3.0-gs.1` is the last tag carrying the `-gs` pre-release suffix; later releases are plain semver tags (see [the plain-semver tags ADR](docs/adr/2026-08-20-plain-semver-tags.md)). Consumer upgrades stay deliberate because Go's minimal version selection never moves a pinned requirement on its own. This repository is an owned library rather than an upstream-compatible fork; API removal and divergence are expected between milestone versions.
+`v5.3.0-gs.1` is the last tag carrying the `-gs` pre-release suffix; later releases are plain semver tags (see [the plain-semver tags ADR](docs/adr/2026-08-20-plain-semver-tags.md)). Go selects the highest version required by your module graph, so another dependency can raise the selected version. This repository is an owned library rather than an upstream-compatible fork; API removal and divergence are expected between milestone versions.
 
 See the [changelog](CHANGELOG.md) for release notes and the [release runbook](docs/release.md) for publication steps.
+
+## Using the client
+
+1. Open a UDP socket with `net.ListenPacket`. You own this `net.PacketConn` for the lifetime of the client.
+2. Call `turn.NewClient` with a pointer to a [`turn.ClientConfig`](client.go) containing `Conn`, `Server`, `Username`, and `Password`. Set `Server` to a `netip.AddrPort` with a unicast IP literal, no zone, and a nonzero port. The client rejects IPv4-mapped IPv6 addresses.
+3. **Before calling `Allocate`, start a receive loop in a separate goroutine.** Read datagrams with `n, from, err := conn.ReadFrom(buf)`. Exit the loop when the socket closes. For each datagram from the configured server, pass the payload and source to `client.HandleInbound(buf[:n], from)`. Keep the loop running to process replies, refreshes, and relayed data. Without it, even the first request can time out.
+4. Call `client.Allocate(ctx)` to obtain an [`*turn.Allocation`](allocation.go). Use `alloc.RelayedAddr()` to get the address peers can send to.
+5. Wait for `alloc.PreparePeer(ctx, peer)` to succeed for each peer address and port before calling `alloc.WriteTo(payload, peer)`. Writing to an unprepared peer on a live allocation returns `turn.ErrNotPrepared`. If a prepared binding expires or fails, the write returns the cause. Writes use ChannelData exclusively and never fall back to Send indications.
+6. Read relayed datagrams with `alloc.ReadFrom(p)`. It returns the payload length and the peer's canonical `netip.AddrPort` on success.
+7. Call `alloc.Close()` to request release of the relay. You must interrupt any blocked socket I/O, including writes that prevent `Close` from returning. When you finish with the socket, close it to unblock the receive loop and wait for the loop to exit.
+
+`client.Close()` aborts current transactions and leaves the allocation and socket under your control. The library returns [typed errors](errors.go) without logging them. Use `errors.Is(err, net.ErrClosed)` to detect closure.
 
 ## Test fixture
 
