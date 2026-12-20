@@ -86,16 +86,20 @@ func (a *Allocation) WriteTo(payload []byte, peer netip.AddrPort) (int, error) {
 // Close seals the allocation. The first seal attempts to start one
 // lifetime-zero Refresh transaction. The request may be retransmitted.
 // Close does not wait for confirmation that the server released the relay.
-// Sealing wakes blocked ReadFrom calls, subject to the queued-data
-// behavior documented on ReadFrom. Close returns only after allocation-owned
-// goroutines have finished. It never closes or deadlines the caller-owned
+// Sealing signals blocked ReadFrom calls. A read that selects closure
+// waits for the initial release write to finish before returning the error.
+// Queued data remains eligible as described on ReadFrom.
+//
+// Close waits for all allocation-owned goroutines to finish.
+// It never closes or deadlines the caller-owned
 // base socket: the caller must interrupt blocked socket I/O, including a
 // WriteTo already in progress or I/O needed for Close to finish.
 //
 // If this call sealed the allocation, Close returns the error from starting
 // the release transaction, or nil. A socket-close cause satisfies
 // errors.Is(err, net.ErrClosed). If the allocation sealed itself, the first
-// Close returns the recorded cause, including any release error. Repeated
+// Close returns the recorded cause, including any error starting the release
+// transaction. Later retransmission failures do not reach Close. Repeated
 // calls still wait for workers to finish and return net.ErrClosed.
 func (a *Allocation) Close() error {
 	return a.conn.Close()

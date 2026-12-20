@@ -10,9 +10,9 @@ import (
 	"github.com/the-sarge/turn/v5/internal/client"
 )
 
-// ErrClosed is net.ErrClosed: errors.Is(err, ErrClosed) on any error from
-// this package means the client or allocation is closed, or a wrapped cause
-// was itself a socket close — never a synthetic stand-in for another failure.
+// ErrClosed is net.ErrClosed. A matching error can report allocation closure,
+// an aborted transaction, or a closed socket. Client.Close can abort a
+// transaction while the allocation remains live.
 var ErrClosed = net.ErrClosed
 
 // ErrTransactionTimeout reports a STUN transaction whose retransmissions
@@ -27,7 +27,8 @@ var ErrTransactionTimeout = client.ErrTransactionTimeout
 // stale-nonce retries.
 //
 // If the initial lifetime is zero, Allocate returns no Allocation. On
-// refresh failure, a live allocation seals itself and wakes pending waiters.
+// refresh failure, a live allocation seals itself and signals waiters.
+// A blocked release write can delay their return (see Allocation.Close).
 // PreparePeer, WriteTo, and ReadFrom report closure with an error wrapping
 // both ErrClosed and the recorded cause. ReadFrom may still return queued
 // data. The first Allocation.Close returns the cause. Later calls return
