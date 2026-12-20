@@ -195,6 +195,8 @@ func testServerAddrPort() netip.AddrPort {
 	return netip.MustParseAddrPort("127.0.0.1:3478")
 }
 
+const observerRTO = 25 * time.Millisecond
+
 func newObservedClient(t *testing.T, conn *observerConn) *Client {
 	t.Helper()
 
@@ -203,7 +205,7 @@ func newObservedClient(t *testing.T, conn *observerConn) *Client {
 		Server:   testServerAddrPort(),
 		Username: testUsername,
 		Password: testPassword,
-		RTO:      25 * time.Millisecond,
+		RTO:      observerRTO,
 	})
 	require.NoError(t, err)
 	t.Cleanup(cl.Close)

@@ -7,6 +7,8 @@ package turn
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"reflect"
@@ -102,12 +104,12 @@ func TestAllocationPeerAliasCanonicalizes(t *testing.T) {
 // 401 challenge and then a success carrying an uncanonicalizable relayed
 // address. Only the first Refresh matters. Its one buffered send can
 // complete even if the caller has already left the test.
-func scriptInvalidRelayedServer(serverSock net.PacketConn, firstRefresh chan<- []byte) {
+func scriptInvalidRelayedServer(serverSock net.PacketConn, firstRefresh chan<- []byte) error {
 	buf := make([]byte, 1500)
 	for {
 		n, from, readErr := serverSock.ReadFrom(buf)
 		if readErr != nil {
-			return
+			return fmt.Errorf("read client request: %w", readErr)
 		}
 		msg := &stun.Message{Raw: append([]byte(nil), buf[:n]...)}
 		if decodeErr := msg.Decode(); decodeErr != nil {
@@ -133,11 +135,13 @@ func scriptInvalidRelayedServer(serverSock net.PacketConn, firstRefresh chan<- [
 					stun.NewRealm("pion.ly"),
 				)
 			}
-			_, _ = serverSock.WriteTo(res.Raw, from)
+			if _, err := serverSock.WriteTo(res.Raw, from); err != nil {
+				return fmt.Errorf("write Allocate response: %w", err)
+			}
 		case stun.MethodRefresh:
 			firstRefresh <- msg.Raw
 
-			return
+			return nil
 		default: // The scripted exchange sends nothing else.
 		}
 	}
@@ -154,7 +158,9 @@ func TestAllocateRejectsInvalidRelayedAddress(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scriptInvalidRelayedServer(serverSock, firstRefresh)
+		if err := scriptInvalidRelayedServer(serverSock, firstRefresh); err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Errorf("invalid relay server: %v", err)
+		}
 	}()
 	t.Cleanup(func() {
 		assert.NoError(t, serverSock.Close())

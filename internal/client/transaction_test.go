@@ -447,11 +447,11 @@ func TestTransactionRegistryFireAndForgetRetiresOnEveryTerminalPath(t *testing.T
 			defer registry.AbortCurrent()
 			require.NoError(t, registry.Start(request, transactionTestIntegrity()))
 			// Seven sends at 0, 1, 3, 7, 15, 31 and 63 ms. The next deadline retires the ID.
-			time.Sleep(126 * time.Millisecond)
+			time.Sleep(127*time.Millisecond - time.Nanosecond)
 			synctest.Wait()
 			require.Equal(t, int32(7), sends.Load())
 			require.ErrorIs(t, registry.Start(request, transactionTestIntegrity()), errTransactionAlreadyExists)
-			time.Sleep(time.Millisecond)
+			time.Sleep(time.Nanosecond)
 			synctest.Wait()
 			require.NoError(t, registry.Start(request, transactionTestIntegrity()), "exhaustion must retire fire-and-forget ownership")
 			assert.Equal(t, int32(8), sends.Load())

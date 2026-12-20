@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -502,8 +503,6 @@ func cancelBlockedRetransmit(t *testing.T) (*observerConn, time.Duration) {
 		defer func() {
 			release()
 			awaitWrite(t, conn, 2)
-			assert.Zero(t, conn.deadlineCalls.Load(), "the fork must never deadline the caller's socket")
-			assert.Zero(t, conn.closeCalls.Load(), "the fork must never close the caller's socket")
 		}()
 	case <-time.After(5 * time.Second):
 		require.Fail(t, "retransmit write never started")
@@ -534,81 +533,85 @@ func TestAllocateCancelDuringBlockedRetransmit(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			conn, _ := cancelBlockedRetransmit(t)
 			synctest.Wait()
-			time.Sleep(50 * time.Millisecond) // The second retry would now be due.
+			time.Sleep(12 * observerRTO) // Cover several retry deadlines.
 			synctest.Wait()
 			assert.Equal(t, int32(2), conn.admittedWrites.Load(), "canceled transaction sent again")
+			assert.Zero(t, conn.deadlineCalls.Load(), "the fork must never deadline the caller's socket")
+			assert.Zero(t, conn.closeCalls.Load(), "the fork must never close the caller's socket")
 		})
 	})
 }
 
 func TestAllocateCancelProducerRace(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		conn := newObserverConn()
-		cl := newObservedClient(t, conn)
-		release := conn.blockWrites(2)
-		defer release()
+	// Keep real watchdogs here. A producer holding the registry mutex
+	// across a write could prevent virtual time from advancing.
+	var callers sync.WaitGroup
+	defer callers.Wait()
+	conn := newObserverConn()
+	cl := newObservedClient(t, conn)
+	release := conn.blockWrites(2)
+	defer release()
 
-		ctx, cancel := context.WithCancelCause(context.Background())
-		defer cancel(nil)
-		result := make(chan error, 1)
-		go func() {
-			_, err := cl.Allocate(ctx)
-			result <- err
-		}()
-
-		select {
-		case <-conn.blocked:
-		case <-time.After(5 * time.Second):
-			require.Fail(t, "retransmit write never started")
-		}
-
-		cause := errors.New("caller gave up mid-retransmit") //nolint:err113 // test-local cause
-		cancel(cause)
-		select {
-		case err := <-result:
-			require.ErrorIs(t, err, cause)
-		case <-time.After(2 * time.Second):
-			assert.Fail(t, "canceled Allocate did not return")
-		}
-
-		// With the producer's socket write still blocked, Close and HandleInbound
-		// must remain callable: no producer blocks while owning the registry.
-		closeDone := make(chan struct{})
-		go func() {
-			cl.Close()
-			close(closeDone)
-		}()
-		select {
-		case <-closeDone:
-		case <-time.After(2 * time.Second):
-			assert.Fail(t, "Client.Close blocked behind an in-flight retransmit write")
-		}
-
-		handled := make(chan error, 1)
-		go func() {
-			// A response for an unknown transaction is silently discarded.
-			unknown, err := stun.Build(
-				stun.TransactionID,
-				stun.NewType(stun.MethodAllocate, stun.ClassSuccessResponse),
-			)
-			if err != nil {
-				handled <- err
-
-				return
-			}
-			handled <- cl.HandleInbound(unknown.Raw, testServerNetAddr())
-		}()
-		select {
-		case err := <-handled:
-			require.NoError(t, err)
-		case <-time.After(2 * time.Second):
-			assert.Fail(t, "HandleInbound blocked behind an in-flight retransmit write")
-		}
-
-		release()
-		synctest.Wait()
-		require.Equal(t, int32(2), conn.recordedCount())
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	result := make(chan error, 1)
+	callers.Go(func() {
+		_, err := cl.Allocate(ctx)
+		result <- err
 	})
+
+	select {
+	case <-conn.blocked:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "retransmit write never started")
+	}
+
+	cause := errors.New("caller gave up mid-retransmit") //nolint:err113 // test-local cause
+	cancel(cause)
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, cause)
+	case <-time.After(2 * time.Second):
+		assert.Fail(t, "canceled Allocate did not return")
+	}
+
+	// With the producer's socket write still blocked, Close and HandleInbound
+	// must remain callable: no producer blocks while owning the registry.
+	closeDone := make(chan struct{})
+	callers.Go(func() {
+		cl.Close()
+		close(closeDone)
+	})
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		assert.Fail(t, "Client.Close blocked behind an in-flight retransmit write")
+	}
+
+	handled := make(chan error, 1)
+	callers.Go(func() {
+		// A response for an unknown transaction is silently discarded.
+		unknown, err := stun.Build(
+			stun.TransactionID,
+			stun.NewType(stun.MethodAllocate, stun.ClassSuccessResponse),
+		)
+		if err != nil {
+			handled <- err
+
+			return
+		}
+		handled <- cl.HandleInbound(unknown.Raw, testServerNetAddr())
+	})
+	select {
+	case err := <-handled:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		assert.Fail(t, "HandleInbound blocked behind an in-flight retransmit write")
+	}
+
+	release()
+	awaitWrite(t, conn, 2)
+	require.Equal(t, int32(2), conn.recordedCount())
 }
 
 func TestAllocateCancelVsClientClose(t *testing.T) {

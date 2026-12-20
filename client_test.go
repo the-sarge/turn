@@ -464,7 +464,7 @@ func TestClientCloseWinsBlockedInitialSendWithoutRearm(t *testing.T) {
 		case <-time.After(time.Second):
 			assert.Fail(t, "Client.Close did not wake the blocked begin caller")
 		}
-		time.Sleep(25 * time.Millisecond) // First retry deadline.
+		time.Sleep(4 * observerRTO) // Cover the first two retry deadlines.
 		synctest.Wait()
 		assert.Equal(t, int32(1), conn.admittedWrites.Load(), "a closed initial send must not retry")
 	})
