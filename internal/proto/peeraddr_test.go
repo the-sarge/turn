@@ -5,6 +5,7 @@ package proto
 
 import (
 	"net"
+	"slices"
 	"testing"
 
 	"github.com/pion/stun/v3"
@@ -21,6 +22,7 @@ func TestPeerAddress(t *testing.T) {
 	t.Run("String", func(t *testing.T) {
 		assert.Equal(t, "111.11.1.2:333", a.String())
 	})
+	wantIP := slices.Clone(a.IP)
 	m := new(stun.Message)
 	require.NoError(t, a.AddTo(m))
 
@@ -28,8 +30,11 @@ func TestPeerAddress(t *testing.T) {
 	decoded := new(stun.Message)
 
 	_, err := decoded.Write(m.Raw)
-	assert.NoError(t, err)
+	require.NoError(t, err)
+	require.True(t, decoded.Contains(stun.AttrXORPeerAddress))
 
 	var aGot PeerAddress
-	assert.NoError(t, aGot.GetFrom(decoded))
+	require.NoError(t, aGot.GetFrom(decoded))
+	assert.True(t, wantIP.Equal(aGot.IP), "got IP %v, want %v", aGot.IP, wantIP)
+	assert.Equal(t, a.Port, aGot.Port)
 }

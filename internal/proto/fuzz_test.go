@@ -126,7 +126,9 @@ func FuzzSetters(f *testing.F) {
 	})
 }
 
-func FuzzChannelData(f *testing.F) {
+func addChannelDataSeeds(f *testing.F) {
+	f.Helper()
+
 	for _, seed := range [][]byte{
 		{},
 		{0x40, 0, 0},                         // Short header.
@@ -141,7 +143,10 @@ func FuzzChannelData(f *testing.F) {
 	} {
 		f.Add(seed)
 	}
+}
 
+func FuzzChannelData(f *testing.F) {
+	addChannelDataSeeds(f)
 	f.Fuzz(func(t *testing.T, data []byte) {
 		channelData := &ChannelData{Raw: bytes.Clone(data)}
 		if channelData.Decode() != nil {
@@ -163,7 +168,10 @@ func FuzzChannelData(f *testing.F) {
 }
 
 func FuzzIsChannelData(f *testing.F) {
-	f.Fuzz(func(_ *testing.T, data []byte) {
-		IsChannelData(data)
+	addChannelDataSeeds(f)
+	f.Fuzz(func(t *testing.T, data []byte) {
+		frame := ChannelData{Raw: data}
+		err := frame.Decode()
+		require.Equal(t, err == nil, IsChannelData(data), "Decode returned %v", err)
 	})
 }

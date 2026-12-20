@@ -86,7 +86,7 @@ func TestRequestedAddressFamily(t *testing.T) {
 
 				m.Reset()
 				m.Add(stun.AttrRequestedAddressFamily, []byte{5, 0, 0, 0})
-				assert.Error(t, handle.GetFrom(m), "should not error on unknown value")
+				require.ErrorIs(t, handle.GetFrom(m), errInvalidRequestedFamilyValue)
 			})
 		})
 	})

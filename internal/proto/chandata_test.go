@@ -135,16 +135,22 @@ func TestChannelData_Decode(t *testing.T) {
 }
 
 func TestChannelData_Reset(t *testing.T) {
-	d := &ChannelData{
-		Data:   []byte{1, 2, 3, 4},
-		Number: MinChannelNumber + 1,
-	}
-	d.Encode()
-	buf := make([]byte, len(d.Raw))
-	copy(buf, d.Raw)
+	d := ChannelData{Raw: []byte{0x40, 1, 0, 4, 1, 2, 3, 4}}
+	require.NoError(t, d.Decode())
+	require.Equal(t, 4, d.Length)
+	require.NotEmpty(t, d.Data)
+	require.NotEmpty(t, d.Raw)
+
 	d.Reset()
-	d.Raw = buf
-	assert.NoError(t, d.Decode())
+	assert.Zero(t, d.Length)
+	assert.Empty(t, d.Data)
+	assert.Empty(t, d.Raw)
+
+	d.Raw = []byte{0x40, 2, 0, 2, 5, 6}
+	require.NoError(t, d.Decode())
+	assert.Equal(t, ChannelNumber(0x4002), d.Number)
+	assert.Equal(t, 2, d.Length)
+	assert.Equal(t, []byte{5, 6}, d.Data)
 }
 
 func TestIsChannelData(t *testing.T) {
@@ -153,17 +159,17 @@ func TestIsChannelData(t *testing.T) {
 		buf   []byte
 		value bool
 	}{
-		{
-			name: "nil",
-		},
-		{
-			name: "small",
-			buf:  []byte{1, 2, 3, 4},
-		},
-		{
-			name: "zeroes",
-			buf:  []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-		},
+		{"nil", nil, false},
+		{"small", []byte{1, 2, 3, 4}, false},
+		{"zeroes", make([]byte, 12), false},
+		{"short header", []byte{0x40, 0, 0}, false},
+		{"below minimum", []byte{0x3f, 0xff, 0, 0}, false},
+		{"minimum", []byte{0x40, 0, 0, 0}, true},
+		{"maximum", []byte{0x7f, 0xff, 0, 0}, true},
+		{"above maximum", []byte{0x80, 0, 0, 0}, false},
+		{"unpadded", []byte{0x40, 1, 0, 1, 0xaa}, true},
+		{"padded", []byte{0x40, 1, 0, 1, 0xaa, 0, 0, 0}, true},
+		{"truncated", []byte{0x40, 1, 0, 2, 0xaa}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.value, IsChannelData(tc.buf))
