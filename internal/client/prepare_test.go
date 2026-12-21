@@ -80,6 +80,19 @@ func requirePrepareWaiting(t *testing.T, waiter *prepareWaiter, waits int32) {
 	}
 }
 
+// With permission already granted, Done pauses the waiter after it
+// captures the binding attempt and before it can consume the result.
+type delayedBindContext struct {
+	context.Context
+	resume <-chan struct{}
+}
+
+func (c delayedBindContext) Done() <-chan struct{} {
+	<-c.resume
+
+	return c.Context.Done()
+}
+
 // prepareHarness drives a NewUDPConn against a scripted mock TURN server.
 type prepareHarness struct {
 	conn       *UDPConn
@@ -760,25 +773,199 @@ func TestPreparePeer(t *testing.T) {
 				return inner(msg)
 			}
 
-			waiters := []*prepareWaiter{
-				harness.startWaiter(context.Background()),
-				harness.startWaiter(context.Background()),
-			}
-			for _, waiter := range waiters {
-				requirePrepareWaiting(t, waiter, 1)
-			}
+			resume := newPrepareGate(t)
+			first := harness.startWaiter(t.Context())
+			requirePrepareWaiting(t, first, 1)
+			delayed := harness.startWaiter(delayedBindContext{Context: t.Context(), resume: resume.done})
+			requirePrepareWaiting(t, delayed, 1)
 			require.Equal(t, int32(1), harness.bindCount.Load())
 			gate.release()
+			err := <-first.result
+			require.ErrorIs(t, err, errChannelBindTransactionFailed)
+			require.ErrorIs(t, err, errFake)
 
-			for _, waiter := range waiters {
-				require.ErrorIs(t, <-waiter.result, errChannelBindTransactionFailed)
-			}
-			assert.Equal(t, int32(1), harness.bindCount.Load())
-
+			// Maintenance confirms a later attempt before the delayed caller reads
+			// its failure. No caller has successfully prepared the peer yet.
 			mock.performTransaction = inner
-			require.NoError(t, harness.conn.PreparePeer(context.Background(), harness.peer))
-			assert.Equal(t, int32(2), harness.bindCount.Load())
+			bound, ok := harness.conn.bindingMgr.findByAddr(harness.peer)
+			require.True(t, ok)
+			harness.conn.maybeBind(bound)
+			requirePrepareWaiting(t, delayed, 1)
+			require.Equal(t, int32(2), harness.bindCount.Load())
+
+			resume.release()
+			err = <-delayed.result
+			require.ErrorIs(t, err, errChannelBindTransactionFailed)
+			require.ErrorIs(t, err, errFake)
+			_, err = harness.conn.WriteTo([]byte("still unprepared"), harness.peer)
+			require.ErrorIs(t, err, ErrNotPrepared)
+			assert.Zero(t, harness.writeCount())
+
+			require.NoError(t, harness.conn.PreparePeer(t.Context(), harness.peer))
+			assert.Equal(t, int32(2), harness.bindCount.Load(), "later caller should reuse the confirmation")
 		})
+	})
+
+	t.Run("failed refresh attempt preserves prior confirmation for joined waiter", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			harness := newPrepareHarness(t, false)
+			bound, ok := harness.conn.bindingMgr.getOrCreate(harness.peer)
+			require.True(t, ok)
+			confirmBindingAt(t, bound, time.Now().Add(-defaultBindingRefreshInterval-time.Minute))
+
+			gate := newPrepareGate(t)
+			mock := harness.script
+			inner := mock.performTransaction
+			mock.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
+				if msg.Type.Method == stun.MethodChannelBind {
+					harness.bindCount.Add(1)
+					<-gate.done
+
+					return nil, errFake
+				}
+
+				return inner(msg)
+			}
+
+			bound.muBind.Lock()
+			attempt := harness.conn.startBindAttemptLocked(bound, time.Now())
+			bound.muBind.Unlock()
+			require.NotNil(t, attempt)
+			require.Equal(t, bindingAttemptPreviouslyConfirmed, attempt.class)
+
+			type waitOutcome struct {
+				done bool
+				err  error
+			}
+			outcome := make(chan waitOutcome, 1)
+			go func() {
+				done, err := harness.conn.waitBindAttempt(t.Context(), bound, attempt)
+				outcome <- waitOutcome{done: done, err: err}
+			}()
+			synctest.Wait()
+			require.Equal(t, int32(1), harness.bindCount.Load())
+
+			gate.release()
+			got := <-outcome
+			require.True(t, got.done)
+			require.NoError(t, got.err)
+
+			n, err := harness.conn.WriteTo([]byte("after failed refresh"), harness.peer)
+			require.NoError(t, err)
+			assert.Equal(t, len("after failed refresh"), n)
+			assert.True(t, proto.IsChannelData(harness.lastWrite()))
+		})
+	})
+
+	t.Run("sealed refresh attempt surfaces terminal cause to joined waiter", func(t *testing.T) {
+		freshBindError := func(t *testing.T) error {
+			t.Helper()
+
+			harness := newPrepareHarness(t, false)
+			inner := harness.script.performTransaction
+			harness.script.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
+				if msg.Type.Method == stun.MethodChannelBind {
+					return nil, errFake
+				}
+
+				return inner(msg)
+			}
+
+			err := harness.conn.PreparePeer(t.Context(), harness.peer)
+			require.ErrorIs(t, err, errChannelBindTransactionFailed)
+			require.ErrorIs(t, err, errFake)
+
+			return err
+		}
+
+		sealCause := errors.New("self-seal trigger") //nolint:err113 // Test-local cause.
+		tests := []struct {
+			name     string
+			setup    func(harness *prepareHarness, priorBindErr error)
+			seal     func(harness *prepareHarness)
+			wantErrs func(priorBindErr error) []error
+		}{
+			{
+				name: "direct self-seal",
+				seal: func(harness *prepareHarness) {
+					harness.conn.startClose(errFake)
+				},
+				wantErrs: func(error) []error {
+					return []error{net.ErrClosed, errFake}
+				},
+			},
+			{
+				name: "refresh failure carrying prior bind error",
+				setup: func(harness *prepareHarness, priorBindErr error) {
+					inner := harness.script.performTransaction
+					harness.script.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
+						if msg.Type.Method == stun.MethodRefresh {
+							return nil, priorBindErr
+						}
+
+						return inner(msg)
+					}
+				},
+				seal: func(harness *prepareHarness) {
+					harness.conn.onRefreshTimers(timerIDRefreshAlloc)
+				},
+				wantErrs: func(priorBindErr error) []error {
+					return []error{net.ErrClosed, ErrAllocationRefreshFailed, priorBindErr, errFake}
+				},
+			},
+			{
+				name: "release failure carrying prior bind error",
+				setup: func(harness *prepareHarness, priorBindErr error) {
+					harness.script.startTransaction = func(*stun.Message) error {
+						return priorBindErr
+					}
+				},
+				seal: func(harness *prepareHarness) {
+					harness.conn.startClose(sealCause)
+				},
+				wantErrs: func(priorBindErr error) []error {
+					return []error{net.ErrClosed, sealCause, priorBindErr, errFake}
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					priorBindErr := freshBindError(t)
+					harness := newPrepareHarness(t, true)
+					if tc.setup != nil {
+						tc.setup(harness, priorBindErr)
+					}
+					bound, ok := harness.conn.bindingMgr.getOrCreate(harness.peer)
+					require.True(t, ok)
+					confirmBindingAt(t, bound, time.Now().Add(-defaultBindingRefreshInterval-time.Minute))
+
+					bound.muBind.Lock()
+					attempt := harness.conn.startBindAttemptLocked(bound, time.Now())
+					bound.muBind.Unlock()
+					require.NotNil(t, attempt)
+					require.Equal(t, bindingAttemptPreviouslyConfirmed, attempt.class)
+					synctest.Wait()
+					require.Equal(t, int32(1), harness.bindCount.Load())
+
+					tc.seal(harness)
+					harness.bindGate.release()
+					<-attempt.done
+
+					// Repeat so Go's select exercises <-attempt.done alongside <-c.closeCh.
+					for range 32 {
+						done, err := harness.conn.waitBindAttempt(t.Context(), bound, attempt)
+						require.True(t, done)
+						for _, want := range tc.wantErrs(priorBindErr) {
+							require.ErrorIs(t, err, want)
+						}
+						require.ErrorIs(t, bound.writeAccess(time.Now()), ErrNotPrepared,
+							"a sealed refresh attempt must not mark the binding prepared")
+					}
+				})
+			})
+		}
 	})
 
 	t.Run("server bind rejection surfaces typed TURN error", func(t *testing.T) {
