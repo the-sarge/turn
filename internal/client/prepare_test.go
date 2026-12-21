@@ -80,6 +80,19 @@ func requirePrepareWaiting(t *testing.T, waiter *prepareWaiter, waits int32) {
 	}
 }
 
+// With permission already granted, Done pauses the waiter after it
+// captures the binding attempt and before it can consume the result.
+type delayedBindContext struct {
+	context.Context
+	resume <-chan struct{}
+}
+
+func (c delayedBindContext) Done() <-chan struct{} {
+	<-c.resume
+
+	return c.Context.Done()
+}
+
 // prepareHarness drives a NewUDPConn against a scripted mock TURN server.
 type prepareHarness struct {
 	conn       *UDPConn
@@ -760,24 +773,36 @@ func TestPreparePeer(t *testing.T) {
 				return inner(msg)
 			}
 
-			waiters := []*prepareWaiter{
-				harness.startWaiter(context.Background()),
-				harness.startWaiter(context.Background()),
-			}
-			for _, waiter := range waiters {
-				requirePrepareWaiting(t, waiter, 1)
-			}
+			resume := newPrepareGate(t)
+			first := harness.startWaiter(t.Context())
+			requirePrepareWaiting(t, first, 1)
+			delayed := harness.startWaiter(delayedBindContext{Context: t.Context(), resume: resume.done})
+			requirePrepareWaiting(t, delayed, 1)
 			require.Equal(t, int32(1), harness.bindCount.Load())
 			gate.release()
+			err := <-first.result
+			require.ErrorIs(t, err, errChannelBindTransactionFailed)
+			require.ErrorIs(t, err, errFake)
 
-			for _, waiter := range waiters {
-				require.ErrorIs(t, <-waiter.result, errChannelBindTransactionFailed)
-			}
-			assert.Equal(t, int32(1), harness.bindCount.Load())
-
+			// Maintenance confirms a retry before the delayed caller reads
+			// its failure. No caller has successfully prepared the peer yet.
 			mock.performTransaction = inner
-			require.NoError(t, harness.conn.PreparePeer(context.Background(), harness.peer))
-			assert.Equal(t, int32(2), harness.bindCount.Load())
+			bound, ok := harness.conn.bindingMgr.findByAddr(harness.peer)
+			require.True(t, ok)
+			harness.conn.maybeBind(bound)
+			requirePrepareWaiting(t, delayed, 1)
+			require.Equal(t, int32(2), harness.bindCount.Load())
+
+			resume.release()
+			err = <-delayed.result
+			require.ErrorIs(t, err, errChannelBindTransactionFailed)
+			require.ErrorIs(t, err, errFake)
+			_, err = harness.conn.WriteTo([]byte("still unprepared"), harness.peer)
+			require.ErrorIs(t, err, ErrNotPrepared)
+			assert.Zero(t, harness.writeCount())
+
+			require.NoError(t, harness.conn.PreparePeer(t.Context(), harness.peer))
+			assert.Equal(t, int32(2), harness.bindCount.Load(), "later caller should reuse the confirmation")
 		})
 	})
 

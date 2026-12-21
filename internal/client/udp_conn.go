@@ -369,14 +369,18 @@ func (c *UDPConn) awaitBinding(ctx context.Context, bound *binding) error {
 			return c.closedErr()
 		}
 
-		if final, err := bound.preparationAccess(time.Now()); final {
-			return err
+		if attempt.result == nil {
+			continue // Read the confirmation or permanent failure from readiness.
 		}
-		// The joined attempt ended without confirming; surface its error rather
-		// than retrying forever on the caller's behalf.
-		if attempt.result != nil {
-			return attempt.result
+		// A fresh attempt's error belongs to its waiters even if a retry
+		// has since succeeded. Only a refresh can use a prior confirmation.
+		if attempt.class == bindingAttemptPreviouslyConfirmed {
+			if final, err := bound.preparationAccess(time.Now()); final {
+				return err
+			}
 		}
+
+		return attempt.result
 	}
 }
 
