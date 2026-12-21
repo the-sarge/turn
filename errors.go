@@ -35,9 +35,9 @@ var ErrTransactionTimeout = client.ErrTransactionTimeout
 // ErrClosed.
 var ErrAllocationRefreshFailed = client.ErrAllocationRefreshFailed
 
-// ErrPermissionRefreshFailed reports a permission refresh that kept failing
-// after retries. Prepared peers terminalize with it: their writes fail
-// rather than ever falling back to Send indications.
+// ErrPermissionRefreshFailed reports a final error in any request of a
+// permission refresh. It permanently fails writes for all prepared bindings
+// subject to their existing readiness checks. The allocation stays live.
 var ErrPermissionRefreshFailed = client.ErrPermissionRefreshFailed
 
 // ErrChannelBindFailed reports a channel binding that could not be
@@ -70,8 +70,9 @@ var ErrInvalidPeer = errors.New("turn: invalid peer address")
 var ErrInvalidRelayedAddress = errors.New("turn: server reported an invalid relayed address")
 
 var (
-	errNilConn       = errors.New("turn: conn cannot not be nil")
-	errInvalidServer = errors.New(
+	errPeerFamilyMismatch = errors.New("turn: peer IP family differs from relayed address")
+	errNilConn            = errors.New("turn: conn cannot not be nil")
+	errInvalidServer      = errors.New(
 		"turn: Server must be a canonical netip.AddrPort (unicast, unmapped, zone-free, nonzero port)")
 	errInvalidPermissionRefreshInterval = errors.New(
 		"turn: PermissionRefreshInterval must be zero or a positive duration less than 5 minutes")

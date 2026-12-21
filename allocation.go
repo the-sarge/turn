@@ -35,7 +35,9 @@ func (a *Allocation) RelayedAddr() netip.AddrPort {
 // writes to peer use ChannelData (or fail) for the lifetime of the
 // allocation; they never fall back to Send indications. Concurrent calls for
 // the same peer share one permission and one bind; canceling ctx wakes only
-// that caller and leaves the shared work running.
+// that caller and leaves the shared work running. After unmapping, the
+// peer must match the IP family of RelayedAddr. A mismatch fails locally
+// before any permission or binding work.
 func (a *Allocation) PreparePeer(ctx context.Context, peer netip.AddrPort) error {
 	if ctx == nil {
 		return errNilContext
@@ -46,6 +48,9 @@ func (a *Allocation) PreparePeer(ctx context.Context, peer netip.AddrPort) error
 		return fmt.Errorf("%w: %s", ErrInvalidPeer, peer)
 	}
 
+	if canonical.Addr().Is4() != a.relayedAddr.Addr().Is4() {
+		return errPeerFamilyMismatch
+	}
 	return a.conn.PreparePeer(ctx, canonical)
 }
 

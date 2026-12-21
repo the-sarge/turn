@@ -294,8 +294,15 @@ func (c *Client) Allocate(ctx context.Context) (*Allocation, error) {
 		return nil, err
 	}
 
+	// RFC 8489 section 6.1, unknown path MTU, ordinary IP and UDP headers.
+	// The server path and the relayed transport may use different families.
+	limit := 576 - 20 - 8
+	if c.server.Addr().Is6() {
+		limit = 1280 - 40 - 8
+	}
 	relayedConn := client.NewUDPConn(&client.AllocationConfig{
-		WriteTo: c.sendToServer,
+		PermissionRequestLimit: limit,
+		WriteTo:                c.sendToServer,
 		PerformTransaction: func(msg *stun.Message, sealed <-chan struct{}) (*stun.Message, error) {
 			return c.transactions.Perform(msg, exchange.integrity, sealed)
 		},

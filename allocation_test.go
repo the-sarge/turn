@@ -242,3 +242,16 @@ func TestDeletedSurfaceDoesNotResolve(t *testing.T) {
 	_, ok = reflect.TypeFor[*client.UDPConn]().MethodByName("LocalAddr")
 	assert.False(t, ok, "UDPConn does not own or expose the relayed address")
 }
+
+func TestPreparePeerRejectsOtherRelayFamily(t *testing.T) {
+	script := &scriptedAllocationScript{}
+	allocation, _ := newScriptedAllocation(t, script)
+	peer := netip.MustParseAddrPort("[2001:db8::1]:5500")
+	err := allocation.PreparePeer(t.Context(), peer)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrInvalidPeer)
+	require.Zero(t, script.permissionCount.Load())
+	require.Zero(t, script.bindingCount.Load())
+	_, err = allocation.WriteTo([]byte("data"), peer)
+	require.ErrorIs(t, err, ErrNotPrepared)
+}

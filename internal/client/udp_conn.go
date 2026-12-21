@@ -63,12 +63,14 @@ type UDPConn struct {
 	onDeallocated      func()
 	abortTransactions  func()
 
-	permMap   *permissionMap
-	integrity stun.MessageIntegrity // Read-only
-	username  stun.Username         // Read-only
-	realm     stun.Realm            // Read-only
-	_nonce    stun.Nonce            // Protected by mutex
-	_lifetime time.Duration         // Protected by mutex
+	permissionRequestLimit int
+	permMap                *permissionMap
+	refreshAfter           netip.Addr            // Owned by the serial permission timer callback.
+	integrity              stun.MessageIntegrity // Read-only
+	username               stun.Username         // Read-only
+	realm                  stun.Realm            // Read-only
+	_nonce                 stun.Nonce            // Protected by mutex
+	_lifetime              time.Duration         // Protected by mutex
 
 	refreshAllocTimer      *PeriodicTimer
 	refreshPermsTimer      *PeriodicTimer
@@ -115,6 +117,7 @@ func newUDPConn(config *AllocationConfig, abortTransactions func()) *UDPConn {
 		startTransaction:       config.StartTransaction,
 		onDeallocated:          config.OnDeallocated,
 		abortTransactions:      abortTransactions,
+		permissionRequestLimit: config.PermissionRequestLimit,
 		permMap:                newPermissionMap(),
 		integrity:              config.Integrity,
 		username:               config.Username,
@@ -610,61 +613,6 @@ func peerAddress(addr netip.AddrPort) proto.PeerAddress {
 		IP:   net.IP(addr.Addr().AsSlice()),
 		Port: int(addr.Port()),
 	}
-}
-
-// CreatePermissions Issues a CreatePermission request for the supplied addresses
-// as described in https://datatracker.ietf.org/doc/html/rfc5766#section-9
-func (c *UDPConn) CreatePermissions(addrs ...netip.AddrPort) (sealed bool, err error) {
-	setters := []stun.Setter{
-		stun.TransactionID,
-		stun.NewType(stun.MethodCreatePermission, stun.ClassRequest),
-	}
-
-	for _, addr := range addrs {
-		setters = append(setters, peerAddress(addr))
-	}
-
-	setters = append(setters,
-		c.username,
-		c.realm,
-		c.nonce(),
-		c.integrity,
-		stun.Fingerprint)
-
-	msg, err := stun.Build(setters...)
-	if err != nil {
-		return false, err
-	}
-
-	res, sealed, err := c.performTransaction(msg)
-	if sealed {
-		return true, err
-	}
-	if err != nil {
-		return false, err
-	}
-
-	if res.Type.Class == stun.ClassErrorResponse {
-		var code stun.ErrorCodeAttribute
-		if err = code.GetFrom(res); err == nil {
-			if code.Code == stun.CodeStaleNonce {
-				c.setNonceFromMsg(res)
-
-				return false, errTryAgain
-			}
-
-			turnError := &stun.TurnError{
-				StunMessageType: res.Type,
-				ErrorCodeAttr:   code,
-			}
-
-			return false, turnError
-		}
-
-		return false, fmt.Errorf("%s", res.Type)
-	}
-
-	return false, nil
 }
 
 // enqueueInbound copies one relayed datagram into the bounded read queue. The

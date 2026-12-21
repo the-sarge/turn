@@ -69,7 +69,8 @@ func newSilentServerAllocation(t *testing.T) (*client.UDPConn, <-chan string, ne
 	closeOrder := make(chan string, 3)
 
 	config := &client.AllocationConfig{
-		WriteTo: cl.sendToServer,
+		PermissionRequestLimit: 548,
+		WriteTo:                cl.sendToServer,
 		PerformTransaction: func(msg *stun.Message, sealed <-chan struct{}) (*stun.Message, error) {
 			return cl.transactions.Perform(msg, stun.NewShortTermIntegrity(testPassword), sealed)
 		},

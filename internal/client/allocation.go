@@ -24,6 +24,8 @@ type AllocationConfig struct {
 	// OnDeallocated is called once de-allocation is complete.
 	OnDeallocated func()
 
+	// PermissionRequestLimit is the exclusive STUN size limit on the server path.
+	PermissionRequestLimit    int
 	Integrity                 stun.MessageIntegrity
 	Nonce                     stun.Nonce
 	Username                  stun.Username
@@ -122,20 +124,14 @@ func (c *UDPConn) emitRelease() error {
 	return nil
 }
 
-func (c *UDPConn) refreshPermissions() (sealed bool, err error) {
-	addrs := c.permMap.addrs()
-	if len(addrs) == 0 {
-		return false, nil
-	}
-	return c.CreatePermissions(addrs...)
-}
-
 func (c *UDPConn) onRefreshTimers(id int) {
 	switch id {
 	case timerIDRefreshAlloc:
 		c.refreshAllocationWithRetries()
 	case timerIDRefreshPerms:
-		c.refreshPermissionsWithRetries()
+		if sealed, err := c.refreshPermissions(); !sealed && err != nil {
+			c.failPreparedBindings(err)
+		}
 	}
 }
 
@@ -165,25 +161,6 @@ func (c *UDPConn) refreshAllocationWithRetries() {
 		// before server expiry: a standing failure is permanent. This worker
 		// seals directly but never joins itself; caller Close remains the join.
 		c.startClose(fmt.Errorf("%w: %w", ErrAllocationRefreshFailed, err))
-	}
-}
-
-func (c *UDPConn) refreshPermissionsWithRetries() {
-	var err error
-	for range maxRetryAttempts {
-		var sealed bool
-		sealed, err = c.refreshPermissions()
-		if sealed {
-			return
-		}
-		if !errors.Is(err, errTryAgain) {
-			break
-		}
-	}
-	if err != nil {
-		// Permission failure terminalizes prepared bindings without sealing the
-		// Allocation; there is no upward lifecycle callback or fallback emitter.
-		c.failPreparedBindings(err)
 	}
 }
 
