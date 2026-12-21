@@ -44,10 +44,11 @@ type inboundData struct {
 // bindingAttempt is UDPConn-owned coordination for one ChannelBind generation.
 // Readiness owns only the token and durable result of resolving that generation.
 type bindingAttempt struct {
-	done   chan struct{}
-	token  bindingAttemptToken
-	class  bindingAttemptClass
-	result error
+	done                   chan struct{}
+	token                  bindingAttemptToken
+	class                  bindingAttemptClass
+	result                 error
+	allowPriorConfirmation bool
 }
 
 // UDPConn is one live UDP relay allocation. Peer addresses cross its methods
@@ -387,10 +388,9 @@ func (c *UDPConn) waitBindAttempt(
 		return false, nil
 	}
 	// A fresh attempt's error belongs to its waiters even if a later attempt
-	// has since succeeded. Only a refresh transaction failure can fall back
-	// to a prior confirmation; Allocation seal errors still surface directly.
-	if attempt.class == bindingAttemptPreviouslyConfirmed &&
-		errors.Is(attempt.result, errChannelBindTransactionFailed) {
+	// has since succeeded. Only a live refresh transaction failure grants
+	// fallback to prior confirmation; Allocation seal errors surface directly.
+	if attempt.allowPriorConfirmation {
 		if final, err := bound.preparationAccess(time.Now()); final {
 			return true, err
 		}
@@ -421,9 +421,10 @@ func (c *UDPConn) startBindAttemptLocked(bound *binding, now time.Time) *binding
 	bound.attempt = attempt
 	go func() {
 		defer c.workerWG.Done()
-		err := c.bindChannel(bound, token, class)
+		allowPriorConfirmation, err := c.bindChannel(bound, token, class)
 		bound.muBind.Lock()
 		attempt.result = err
+		attempt.allowPriorConfirmation = allowPriorConfirmation
 		if bound.attempt == attempt {
 			bound.attempt = nil
 		}
@@ -725,24 +726,26 @@ func (c *UDPConn) maybeBind(bound *binding) {
 
 // bindChannel performs one ChannelBind attempt. It returns nil when readiness
 // owns the outcome (confirmation, preserved confirmation, or permanent
-// failure), and the attempt's error otherwise.
+// failure), and the attempt's error otherwise. The bool is true only when a
+// live refresh transaction failure leaves prior confirmation usable for joined
+// waiters.
 func (c *UDPConn) bindChannel(
 	bound *binding,
 	token bindingAttemptToken,
 	class bindingAttemptClass,
-) error {
+) (bool, error) {
 	var err error
 	for range maxRetryAttempts {
 		if c.isClosed() {
 			// Seal precedence: the binding result a waiter joins carries the
 			// recorded terminal cause, exactly like an operation started after
 			// the seal.
-			return c.closedErr()
+			return false, c.closedErr()
 		}
 		var sealed bool
 		sealed, err = c.bind(bound)
 		if sealed {
-			return err
+			return false, err
 		}
 		if !errors.Is(err, errTryAgain) {
 			break
@@ -754,7 +757,7 @@ func (c *UDPConn) bindChannel(
 
 	_, completionErr := c.completeBindingAttempt(bound, token, bindingAttemptConfirmed, nil, time.Now())
 
-	return completionErr
+	return false, completionErr
 }
 
 // completeBindingAttempt orders readiness publication with Allocation seal.
@@ -782,7 +785,7 @@ func (c *UDPConn) resolveBindError(
 	token bindingAttemptToken,
 	class bindingAttemptClass,
 	err error,
-) error {
+) (bool, error) {
 	if errors.Is(err, errChannelBindBadRequest) && class == bindingAttemptPreviouslyConfirmed {
 		_, completionErr := c.completeBindingAttempt(
 			bound,
@@ -792,7 +795,7 @@ func (c *UDPConn) resolveBindError(
 			time.Now(),
 		)
 
-		return completionErr
+		return false, completionErr
 	}
 	if errors.Is(err, errChannelBindTransactionFailed) {
 		applied, completionErr := c.completeBindingAttempt(
@@ -803,13 +806,13 @@ func (c *UDPConn) resolveBindError(
 			time.Now(),
 		)
 		if completionErr != nil {
-			return completionErr
+			return false, completionErr
 		}
 		if !applied {
-			return nil
+			return false, nil
 		}
 
-		return err
+		return class == bindingAttemptPreviouslyConfirmed, err
 	}
 
 	applied, completionErr := c.completeBindingAttempt(
@@ -820,13 +823,13 @@ func (c *UDPConn) resolveBindError(
 		time.Now(),
 	)
 	if completionErr != nil {
-		return completionErr
+		return false, completionErr
 	}
 	if applied && errors.Is(err, errChannelBindBadRequest) {
 		c.closeAfterChannelBindBadRequest(err)
 	}
 
-	return nil
+	return false, nil
 }
 
 // closeAfterChannelBindBadRequest terminalizes the whole allocation after a

@@ -771,8 +771,9 @@ func TestUDPConnBindChannelExhaustsStaleNonceRetries(t *testing.T) {
 
 	token, class, started := bound.beginAttempt(time.Now(), defaultBindingRefreshInterval)
 	require.True(t, started)
-	err := conn.bindChannel(bound, token, class)
+	allowPrior, err := conn.bindChannel(bound, token, class)
 	require.NoError(t, err, "the permanent exhausted-retry cause lives only in readiness")
+	assert.False(t, allowPrior)
 	assert.Equal(t, int32(maxRetryAttempts), attempts.Load())
 	final, readinessErr := bound.preparationAccess(time.Now())
 	assert.True(t, final)
@@ -1117,8 +1118,9 @@ func TestUDPConnBindingAttemptResultOwnership(t *testing.T) {
 		conn := &UDPConn{closeCh: make(chan struct{})}
 		cause := fmt.Errorf("permanent: %w", errCannotBindChannel)
 
-		attemptResult := conn.resolveBindError(bound, token, class, cause)
+		allowPrior, attemptResult := conn.resolveBindError(bound, token, class, cause)
 		require.NoError(t, attemptResult, "attempt coordination must not duplicate a durable cause")
+		assert.False(t, allowPrior)
 		final, readinessErr := bound.preparationAccess(t0)
 		assert.True(t, final)
 		assert.ErrorIs(t, readinessErr, cause)
@@ -1131,8 +1133,9 @@ func TestUDPConnBindingAttemptResultOwnership(t *testing.T) {
 		conn := &UDPConn{closeCh: make(chan struct{})}
 		cause := fmt.Errorf("%w: %w", errChannelBindTransactionFailed, errFake)
 
-		attemptResult := conn.resolveBindError(bound, token, class, cause)
+		allowPrior, attemptResult := conn.resolveBindError(bound, token, class, cause)
 		require.ErrorIs(t, attemptResult, cause)
+		assert.False(t, allowPrior)
 		final, readinessErr := bound.preparationAccess(t0)
 		assert.False(t, final)
 		assert.NoError(t, readinessErr, "transient attempt results must not become durable readiness causes")

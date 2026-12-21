@@ -858,34 +858,114 @@ func TestPreparePeer(t *testing.T) {
 	})
 
 	t.Run("sealed refresh attempt surfaces terminal cause to joined waiter", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			harness := newPrepareHarness(t, true)
-			bound, ok := harness.conn.bindingMgr.getOrCreate(harness.peer)
-			require.True(t, ok)
-			confirmBindingAt(t, bound, time.Now().Add(-defaultBindingRefreshInterval-time.Minute))
+		freshBindError := func(t *testing.T) error {
+			t.Helper()
 
-			bound.muBind.Lock()
-			attempt := harness.conn.startBindAttemptLocked(bound, time.Now())
-			bound.muBind.Unlock()
-			require.NotNil(t, attempt)
-			require.Equal(t, bindingAttemptPreviouslyConfirmed, attempt.class)
-			synctest.Wait()
-			require.Equal(t, int32(1), harness.bindCount.Load())
+			harness := newPrepareHarness(t, false)
+			inner := harness.script.performTransaction
+			harness.script.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
+				if msg.Type.Method == stun.MethodChannelBind {
+					return nil, errFake
+				}
 
-			harness.conn.startClose(errFake)
-			harness.bindGate.release()
-			<-attempt.done
-
-			// Repeat so Go's select exercises <-attempt.done alongside <-c.closeCh.
-			for range 32 {
-				done, err := harness.conn.waitBindAttempt(t.Context(), bound, attempt)
-				require.True(t, done)
-				require.ErrorIs(t, err, net.ErrClosed)
-				require.ErrorIs(t, err, errFake)
-				require.ErrorIs(t, bound.writeAccess(time.Now()), ErrNotPrepared,
-					"a sealed refresh attempt must not mark the binding prepared")
+				return inner(msg)
 			}
-		})
+
+			err := harness.conn.PreparePeer(t.Context(), harness.peer)
+			require.ErrorIs(t, err, errChannelBindTransactionFailed)
+			require.ErrorIs(t, err, errFake)
+
+			return err
+		}
+
+		sealCause := errors.New("self-seal trigger") //nolint:err113 // Test-local cause.
+		tests := []struct {
+			name     string
+			setup    func(harness *prepareHarness, priorBindErr error)
+			seal     func(harness *prepareHarness)
+			wantErrs func(priorBindErr error) []error
+		}{
+			{
+				name: "direct self-seal",
+				seal: func(harness *prepareHarness) {
+					harness.conn.startClose(errFake)
+				},
+				wantErrs: func(error) []error {
+					return []error{net.ErrClosed, errFake}
+				},
+			},
+			{
+				name: "refresh failure carrying prior bind error",
+				setup: func(harness *prepareHarness, priorBindErr error) {
+					inner := harness.script.performTransaction
+					harness.script.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
+						if msg.Type.Method == stun.MethodRefresh {
+							return nil, priorBindErr
+						}
+
+						return inner(msg)
+					}
+				},
+				seal: func(harness *prepareHarness) {
+					harness.conn.onRefreshTimers(timerIDRefreshAlloc)
+				},
+				wantErrs: func(priorBindErr error) []error {
+					return []error{net.ErrClosed, ErrAllocationRefreshFailed, priorBindErr, errFake}
+				},
+			},
+			{
+				name: "release failure carrying prior bind error",
+				setup: func(harness *prepareHarness, priorBindErr error) {
+					harness.script.startTransaction = func(*stun.Message) error {
+						return priorBindErr
+					}
+				},
+				seal: func(harness *prepareHarness) {
+					harness.conn.startClose(sealCause)
+				},
+				wantErrs: func(priorBindErr error) []error {
+					return []error{net.ErrClosed, sealCause, priorBindErr, errFake}
+				},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					priorBindErr := freshBindError(t)
+					harness := newPrepareHarness(t, true)
+					if tc.setup != nil {
+						tc.setup(harness, priorBindErr)
+					}
+					bound, ok := harness.conn.bindingMgr.getOrCreate(harness.peer)
+					require.True(t, ok)
+					confirmBindingAt(t, bound, time.Now().Add(-defaultBindingRefreshInterval-time.Minute))
+
+					bound.muBind.Lock()
+					attempt := harness.conn.startBindAttemptLocked(bound, time.Now())
+					bound.muBind.Unlock()
+					require.NotNil(t, attempt)
+					require.Equal(t, bindingAttemptPreviouslyConfirmed, attempt.class)
+					synctest.Wait()
+					require.Equal(t, int32(1), harness.bindCount.Load())
+
+					tc.seal(harness)
+					harness.bindGate.release()
+					<-attempt.done
+
+					// Repeat so Go's select exercises <-attempt.done alongside <-c.closeCh.
+					for range 32 {
+						done, err := harness.conn.waitBindAttempt(t.Context(), bound, attempt)
+						require.True(t, done)
+						for _, want := range tc.wantErrs(priorBindErr) {
+							require.ErrorIs(t, err, want)
+						}
+						require.ErrorIs(t, bound.writeAccess(time.Now()), ErrNotPrepared,
+							"a sealed refresh attempt must not mark the binding prepared")
+					}
+				})
+			})
+		}
 	})
 
 	t.Run("server bind rejection surfaces typed TURN error", func(t *testing.T) {
