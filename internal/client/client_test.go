@@ -83,15 +83,16 @@ func (s *testConnScript) lastWrite() []byte {
 
 func testAllocationConfig(script *testConnScript) *AllocationConfig {
 	return &AllocationConfig{
-		WriteTo:            script.WriteTo,
-		PerformTransaction: script.PerformTransaction,
-		StartTransaction:   script.StartTransaction,
-		OnDeallocated:      script.OnDeallocated,
-		Username:           stun.NewUsername("user"),
-		Realm:              stun.NewRealm("realm"),
-		Integrity:          stun.NewShortTermIntegrity("pass"),
-		Nonce:              stun.NewNonce("nonce"),
-		Lifetime:           time.Hour,
+		PermissionRequestLimit: 548,
+		WriteTo:                script.WriteTo,
+		PerformTransaction:     script.PerformTransaction,
+		StartTransaction:       script.StartTransaction,
+		OnDeallocated:          script.OnDeallocated,
+		Username:               stun.NewUsername("user"),
+		Realm:                  stun.NewRealm("realm"),
+		Integrity:              stun.NewShortTermIntegrity("pass"),
+		Nonce:                  stun.NewNonce("nonce"),
+		Lifetime:               time.Hour,
 	}
 }
 

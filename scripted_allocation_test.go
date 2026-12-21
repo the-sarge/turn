@@ -107,15 +107,16 @@ func newScriptedAllocation(
 
 	relayed := netip.MustParseAddrPort("127.0.0.1:54321")
 	conn := client.NewUDPConn(&client.AllocationConfig{
-		WriteTo:            script.writeTo,
-		PerformTransaction: script.transact,
-		StartTransaction:   script.start,
-		OnDeallocated:      script.deallocated,
-		Username:           stun.NewUsername(testUsername),
-		Realm:              stun.NewRealm("realm"),
-		Integrity:          stun.NewShortTermIntegrity(testPassword),
-		Nonce:              stun.NewNonce("nonce"),
-		Lifetime:           time.Hour,
+		PermissionRequestLimit: 548,
+		WriteTo:                script.writeTo,
+		PerformTransaction:     script.transact,
+		StartTransaction:       script.start,
+		OnDeallocated:          script.deallocated,
+		Username:               stun.NewUsername(testUsername),
+		Realm:                  stun.NewRealm("realm"),
+		Integrity:              stun.NewShortTermIntegrity(testPassword),
+		Nonce:                  stun.NewNonce("nonce"),
+		Lifetime:               time.Hour,
 	}, func() {})
 	require.NoError(t, conn.Activate(func() {}))
 	t.Cleanup(func() { _ = conn.Close() })
