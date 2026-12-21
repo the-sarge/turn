@@ -246,11 +246,12 @@ func (s *Server) serve() {
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
 
+		// A ChannelData payload can start with the cookie that stun.IsMessage checks.
 		switch {
-		case stun.IsMessage(pkt):
-			s.handleSTUN(pkt, from)
 		case proto.IsChannelData(pkt):
 			s.handleChannelData(pkt, from)
+		case stun.IsMessage(pkt):
+			s.handleSTUN(pkt, from)
 		default: // Dropped: neither STUN nor ChannelData.
 		}
 	}

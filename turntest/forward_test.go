@@ -31,6 +31,42 @@ func (c *peerDeliveryConn) WriteTo(data []byte, to net.Addr) (int, error) {
 	return len(data), nil
 }
 
+// Feed the listener one datagram so the test exercises dispatch before forwarding.
+type singleDatagramConn struct {
+	net.PacketConn
+	from net.Addr
+	raw  []byte
+}
+
+func (c *singleDatagramConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	if c.raw == nil {
+		return 0, nil, net.ErrClosed
+	}
+	n := copy(p, c.raw)
+	c.raw = nil
+
+	return n, c.from, nil
+}
+
+func TestServeChannelDataWithSTUNMagicCookie(t *testing.T) {
+	srv, alloc, listener, peer := peerDeliveryFixture()
+	relay := &peerDeliveryConn{}
+	alloc.relay = relay
+	const payload = "\x21\x12\xa4\x42abcdefghijkl"
+	frame := &proto.ChannelData{Number: 0x4000, Data: []byte(payload)}
+	frame.Encode()
+	srv.listener = &singleDatagramConn{PacketConn: listener, from: alloc.clientAddr, raw: frame.Raw}
+	srv.wg.Add(1)
+	srv.serve()
+
+	require.Equal(t, [][]byte{[]byte(payload)}, relay.packets)
+	require.Len(t, relay.to, 1)
+	to, ok := relay.to[0].(*net.UDPAddr)
+	require.True(t, ok && to != nil, "expected a UDP destination, got %v", relay.to[0])
+	require.True(t, to.IP.Equal(net.IP(peer.Addr().AsSlice())), "unexpected relay destination %v", to)
+	require.Equal(t, int(peer.Port()), to.Port)
+}
+
 func TestForwardFromPeerRequiresLivePermission(t *testing.T) {
 	for _, sweep := range []bool{false, true} {
 		name := "before sweep"

@@ -323,25 +323,29 @@ func TestHandleInboundDeliversDecodedPeerDataThroughAllocation(t *testing.T) {
 		assert.Equal(t, []byte("indication payload"), result.data)
 	})
 
-	t.Run("ChannelData", func(t *testing.T) {
-		server := netip.MustParseAddrPort("192.0.2.1:3478")
-		peer := netip.MustParseAddrPort("198.51.100.10:5000")
-		turnClient := &Client{server: server}
-		allocation, channel := prepareInboundChannel(t, turnClient, peer)
-		payload := []byte("channel payload")
-		raw := buildChannelData(payload, channel)
+	for _, tc := range []struct{ name, payload string }{
+		{"ChannelData", "channel payload"},
+		{"ChannelData with STUN magic cookie", "\x21\x12\xa4\x42abcdefghijkl"},
+		// Padding brings this 13-byte payload and its header to STUN's 20-byte minimum.
+		{"padded ChannelData with STUN magic cookie", "\x21\x12\xa4\x42abcdefghi"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := netip.MustParseAddrPort("192.0.2.1:3478")
+			peer := netip.MustParseAddrPort("198.51.100.10:5000")
+			turnClient := &Client{server: server}
+			allocation, channel := prepareInboundChannel(t, turnClient, peer)
+			raw := buildChannelData([]byte(tc.payload), channel)
 
-		require.NoError(t, turnClient.HandleInbound(raw, net.UDPAddrFromAddrPort(server)))
-		for i := range raw {
-			raw[i] = 0
-		}
+			require.NoError(t, turnClient.HandleInbound(raw, net.UDPAddrFromAddrPort(server)))
+			clear(raw)
 
-		result := readAllocation(t, allocation, len(payload))
-		require.NoError(t, result.err)
-		assert.Equal(t, len(payload), result.n)
-		assert.Equal(t, peer, result.from)
-		assert.Equal(t, []byte("channel payload"), result.data)
-	})
+			result := readAllocation(t, allocation, len(tc.payload))
+			require.NoError(t, result.err)
+			assert.Equal(t, len(tc.payload), result.n)
+			assert.Equal(t, peer, result.from)
+			assert.Equal(t, []byte(tc.payload), result.data)
+		})
+	}
 }
 
 func TestHandleInboundLiveUnknownChannelReturnsExistingErrorWithoutDelivery(t *testing.T) {
