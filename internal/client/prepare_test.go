@@ -784,7 +784,7 @@ func TestPreparePeer(t *testing.T) {
 			require.ErrorIs(t, err, errChannelBindTransactionFailed)
 			require.ErrorIs(t, err, errFake)
 
-			// Maintenance confirms a retry before the delayed caller reads
+			// Maintenance confirms a later attempt before the delayed caller reads
 			// its failure. No caller has successfully prepared the peer yet.
 			mock.performTransaction = inner
 			bound, ok := harness.conn.bindingMgr.findByAddr(harness.peer)
@@ -803,6 +803,88 @@ func TestPreparePeer(t *testing.T) {
 
 			require.NoError(t, harness.conn.PreparePeer(t.Context(), harness.peer))
 			assert.Equal(t, int32(2), harness.bindCount.Load(), "later caller should reuse the confirmation")
+		})
+	})
+
+	t.Run("failed refresh attempt preserves prior confirmation for joined waiter", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			harness := newPrepareHarness(t, false)
+			bound, ok := harness.conn.bindingMgr.getOrCreate(harness.peer)
+			require.True(t, ok)
+			confirmBindingAt(t, bound, time.Now().Add(-defaultBindingRefreshInterval-time.Minute))
+
+			gate := newPrepareGate(t)
+			mock := harness.script
+			inner := mock.performTransaction
+			mock.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
+				if msg.Type.Method == stun.MethodChannelBind {
+					harness.bindCount.Add(1)
+					<-gate.done
+
+					return nil, errFake
+				}
+
+				return inner(msg)
+			}
+
+			bound.muBind.Lock()
+			attempt := harness.conn.startBindAttemptLocked(bound, time.Now())
+			bound.muBind.Unlock()
+			require.NotNil(t, attempt)
+			require.Equal(t, bindingAttemptPreviouslyConfirmed, attempt.class)
+
+			type waitOutcome struct {
+				done bool
+				err  error
+			}
+			outcome := make(chan waitOutcome, 1)
+			go func() {
+				done, err := harness.conn.waitBindAttempt(t.Context(), bound, attempt)
+				outcome <- waitOutcome{done: done, err: err}
+			}()
+			synctest.Wait()
+			require.Equal(t, int32(1), harness.bindCount.Load())
+
+			gate.release()
+			got := <-outcome
+			require.True(t, got.done)
+			require.NoError(t, got.err)
+
+			n, err := harness.conn.WriteTo([]byte("after failed refresh"), harness.peer)
+			require.NoError(t, err)
+			assert.Equal(t, len("after failed refresh"), n)
+			assert.True(t, proto.IsChannelData(harness.lastWrite()))
+		})
+	})
+
+	t.Run("sealed refresh attempt surfaces terminal cause to joined waiter", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			harness := newPrepareHarness(t, true)
+			bound, ok := harness.conn.bindingMgr.getOrCreate(harness.peer)
+			require.True(t, ok)
+			confirmBindingAt(t, bound, time.Now().Add(-defaultBindingRefreshInterval-time.Minute))
+
+			bound.muBind.Lock()
+			attempt := harness.conn.startBindAttemptLocked(bound, time.Now())
+			bound.muBind.Unlock()
+			require.NotNil(t, attempt)
+			require.Equal(t, bindingAttemptPreviouslyConfirmed, attempt.class)
+			synctest.Wait()
+			require.Equal(t, int32(1), harness.bindCount.Load())
+
+			harness.conn.startClose(errFake)
+			harness.bindGate.release()
+			<-attempt.done
+
+			// Repeat so Go's select exercises <-attempt.done alongside <-c.closeCh.
+			for range 32 {
+				done, err := harness.conn.waitBindAttempt(t.Context(), bound, attempt)
+				require.True(t, done)
+				require.ErrorIs(t, err, net.ErrClosed)
+				require.ErrorIs(t, err, errFake)
+				require.ErrorIs(t, bound.writeAccess(time.Now()), ErrNotPrepared,
+					"a sealed refresh attempt must not mark the binding prepared")
+			}
 		})
 	})
 

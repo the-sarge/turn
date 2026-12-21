@@ -361,27 +361,42 @@ func (c *UDPConn) awaitBinding(ctx context.Context, bound *binding) error {
 			return ErrChannelBindFailed
 		}
 
-		select {
-		case <-attempt.done:
-		case <-ctx.Done():
-			return context.Cause(ctx)
-		case <-c.closeCh:
-			return c.closedErr()
+		if done, err := c.waitBindAttempt(ctx, bound, attempt); done {
+			return err
 		}
-
-		if attempt.result == nil {
-			continue // Read the confirmation or permanent failure from readiness.
-		}
-		// A fresh attempt's error belongs to its waiters even if a retry
-		// has since succeeded. Only a refresh can use a prior confirmation.
-		if attempt.class == bindingAttemptPreviouslyConfirmed {
-			if final, err := bound.preparationAccess(time.Now()); final {
-				return err
-			}
-		}
-
-		return attempt.result
 	}
+}
+
+// waitBindAttempt blocks on one joined bind attempt and resolves its outcome
+// for the waiting PreparePeer caller. The bool reports whether the caller has
+// a final result; false means readiness owns the outcome on the next pass.
+func (c *UDPConn) waitBindAttempt(
+	ctx context.Context,
+	bound *binding,
+	attempt *bindingAttempt,
+) (bool, error) {
+	select {
+	case <-attempt.done:
+	case <-ctx.Done():
+		return true, context.Cause(ctx)
+	case <-c.closeCh:
+		return true, c.closedErr()
+	}
+
+	if attempt.result == nil {
+		return false, nil
+	}
+	// A fresh attempt's error belongs to its waiters even if a later attempt
+	// has since succeeded. Only a refresh transaction failure can fall back
+	// to a prior confirmation; Allocation seal errors still surface directly.
+	if attempt.class == bindingAttemptPreviouslyConfirmed &&
+		errors.Is(attempt.result, errChannelBindTransactionFailed) {
+		if final, err := bound.preparationAccess(time.Now()); final {
+			return true, err
+		}
+	}
+
+	return true, attempt.result
 }
 
 // startBindAttemptLocked starts a tracked bind attempt if the binding state
@@ -708,8 +723,9 @@ func (c *UDPConn) maybeBind(bound *binding) {
 	}
 }
 
-// bindChannel performs one ChannelBind attempt. It returns nil when the
-// binding was confirmed or recovered, and the attempt's error otherwise.
+// bindChannel performs one ChannelBind attempt. It returns nil when readiness
+// owns the outcome (confirmation, preserved confirmation, or permanent
+// failure), and the attempt's error otherwise.
 func (c *UDPConn) bindChannel(
 	bound *binding,
 	token bindingAttemptToken,
