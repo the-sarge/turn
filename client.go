@@ -368,11 +368,13 @@ func (c *Client) HandleInbound(data []byte, from net.Addr) error {
 		return nil
 	}
 
+	// Check the channel header first. stun.IsMessage can match the first
+	// four payload bytes of a valid ChannelData frame.
 	switch {
-	case stun.IsMessage(data):
-		return c.handleSTUNMessage(data)
 	case proto.IsChannelData(data):
 		return c.handleChannelData(data)
+	case stun.IsMessage(data):
+		return c.handleSTUNMessage(data)
 	default:
 		return errUnexpectedServerDatagram
 	}
