@@ -469,3 +469,22 @@ func TestPermissionRefreshFinalCause(t *testing.T) {
 		})
 	}
 }
+
+func TestPreparePeerDoesNotRetryWrappedSocketFailure(t *testing.T) {
+	s := newRefreshServer(t, 0)
+	failure := fmt.Errorf("socket: %w", errTryAgain)
+	s.respond = func(_ *stun.Message, i int) (stun.ErrorCode, string) {
+		s.sendErr = nil
+		if i == 1 {
+			s.sendErr = failure
+		}
+
+		return 0, ""
+	}
+	peer := refreshPeer(1)
+	require.ErrorIs(t, s.conn.PreparePeer(t.Context(), peer), failure)
+	require.Len(t, s.requests, 1)
+	require.Empty(t, s.conn.permMap.addrs())
+	require.NoError(t, s.conn.PreparePeer(t.Context(), peer))
+	require.Len(t, s.requests, 2)
+}
