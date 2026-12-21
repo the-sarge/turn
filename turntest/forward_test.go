@@ -60,7 +60,11 @@ func TestServeChannelDataWithSTUNMagicCookie(t *testing.T) {
 	srv.serve()
 
 	require.Equal(t, [][]byte{[]byte(payload)}, relay.packets)
-	require.Equal(t, []net.Addr{net.UDPAddrFromAddrPort(peer)}, relay.to)
+	require.Len(t, relay.to, 1)
+	to, ok := relay.to[0].(*net.UDPAddr)
+	require.True(t, ok && to != nil, "expected a UDP destination, got %v", relay.to[0])
+	require.True(t, to.IP.Equal(net.IP(peer.Addr().AsSlice())), "unexpected relay destination %v", to)
+	require.Equal(t, int(peer.Port()), to.Port)
 }
 
 func TestForwardFromPeerRequiresLivePermission(t *testing.T) {
