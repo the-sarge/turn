@@ -5,6 +5,7 @@ package client
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -50,12 +51,14 @@ func TestPermissionCredentialBoundary(t *testing.T) {
 // Drive the real registry with signed replies. Recording starts only after
 // preparation, and each test controls a single timer callback at a time.
 type refreshServer struct {
-	conn     *UDPConn
-	script   *testConnScript
-	requests []*stun.Message
-	drop     bool
-	delay    time.Duration
-	respond  func(*stun.Message, int) (stun.ErrorCode, string)
+	conn        *UDPConn
+	script      *testConnScript
+	requests    []*stun.Message
+	sendErr     error
+	missingCode bool
+	drop        bool
+	delay       time.Duration
+	respond     func(*stun.Message, int) (stun.ErrorCode, string)
 }
 
 func refreshPeer(i int) netip.AddrPort {
@@ -84,6 +87,9 @@ func timedRefreshServer(t *testing.T, n int, interval time.Duration) *refreshSer
 		if msg.Type.Method == stun.MethodCreatePermission && s.respond != nil {
 			s.requests = append(s.requests, msg)
 			code, nonce = s.respond(msg, len(s.requests))
+			if s.sendErr != nil {
+				return 0, s.sendErr
+			}
 			if s.drop {
 				return len(raw), nil
 			}
@@ -93,7 +99,7 @@ func timedRefreshServer(t *testing.T, n int, interval time.Duration) *refreshSer
 			class = stun.ClassErrorResponse
 		}
 		attrs := []stun.Setter{stun.NewTransactionIDSetter(msg.TransactionID), stun.NewType(msg.Type.Method, class)}
-		if code != 0 {
+		if code != 0 && !s.missingCode {
 			attrs = append(attrs, stun.ErrorCodeAttribute{Code: code})
 		}
 		if nonce != "" {
@@ -205,9 +211,17 @@ func TestPermissionRefreshNonce(t *testing.T) {
 				}
 				return 0, ""
 			}
-			sealed, err := s.conn.refreshPermissions()
-			require.False(t, sealed)
-			require.ErrorIs(t, err, tc.wantErr)
+			require.NoError(t, s.conn.PreparePeer(t.Context(), refreshPeer(1)))
+			s.conn.onRefreshTimers(timerIDRefreshPerms)
+			require.False(t, s.conn.isClosed())
+			_, err := s.conn.WriteTo([]byte("data"), refreshPeer(1))
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrPermissionRefreshFailed)
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Zero(t, s.script.writeCount())
+			}
 			require.Len(t, s.requests, len(tc.counts))
 			next := 1
 			for i, msg := range s.requests {
@@ -246,6 +260,7 @@ func TestPermissionRefreshFailureScopeAndRotation(t *testing.T) {
 		if i == 2 {
 			s.respond = nil
 			require.NoError(t, c.PreparePeer(t.Context(), refreshPeer(72)))
+			s.respond = acceptRefresh
 		}
 		return stun.CodeForbidden, ""
 	}
@@ -306,7 +321,7 @@ func TestPermissionRefreshNonceReplacement(t *testing.T) {
 	retire := pendingFailure(t, c, 35)
 	require.NoError(t, c.awaitPermission(t.Context(), refreshPeer(36)))
 	s.requests = nil
-	replacement := netip.AddrPortFrom(refreshPeer(35).Addr(), 6600)
+	replacement := refreshPeer(35) // Even the same endpoint is a new membership.
 	s.respond = func(_ *stun.Message, i int) (stun.ErrorCode, string) {
 		if i != 2 {
 			return 0, ""
@@ -369,12 +384,15 @@ func TestPermissionRefreshInterruption(t *testing.T) {
 				} else {
 					require.Len(t, s.requests, 2)
 				}
-				bound, ok := c.bindingMgr.findByAddr(refreshPeer(1))
-				require.True(t, ok)
-				err := bound.writeAccess(time.Now())
+				n, err := c.WriteTo([]byte("data"), refreshPeer(1))
+				require.Zero(t, n)
+				require.Zero(t, s.script.writeCount())
 				if mode == "seal" {
 					require.True(t, c.isClosed())
-					require.NoError(t, err)
+					require.ErrorIs(t, err, net.ErrClosed)
+					bound, ok := c.bindingMgr.findByAddr(refreshPeer(1))
+					require.True(t, ok)
+					require.NoError(t, bound.writeAccess(time.Now()))
 					return
 				}
 				require.False(t, c.isClosed())
@@ -412,6 +430,42 @@ func TestPermissionRefreshCadence(t *testing.T) {
 					require.Equal(t, refreshPeer(i+1), addr)
 				}
 			}
+		})
+	}
+}
+
+func TestPermissionRefreshFinalCause(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		sendErr, want error
+	}{
+		{"previous challenge in socket error", fmt.Errorf("socket: %w", errTryAgain), nil},
+		{"signed error without code", nil, stun.ErrAttributeNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newRefreshServer(t, 71)
+			require.NoError(t, s.conn.PreparePeer(t.Context(), refreshPeer(1)))
+			s.respond = func(_ *stun.Message, i int) (stun.ErrorCode, string) {
+				if i == 2 {
+					s.sendErr = tc.sendErr
+					s.missingCode = true
+					return stun.CodeForbidden, ""
+				}
+				s.sendErr = nil
+				return 0, ""
+			}
+			s.conn.onRefreshTimers(timerIDRefreshPerms)
+			require.Len(t, s.requests, 2)
+			_, err := s.conn.WriteTo([]byte("data"), refreshPeer(1))
+			require.ErrorIs(t, err, ErrPermissionRefreshFailed)
+			if tc.sendErr != nil {
+				require.ErrorIs(t, err, tc.sendErr)
+			} else {
+				require.ErrorIs(t, err, tc.want)
+			}
+			s.conn.onRefreshTimers(timerIDRefreshPerms)
+			require.Len(t, s.requests, 5)
+			require.Equal(t, refreshPeer(71), refreshAddresses(t, s.requests[2])[0])
 		})
 	}
 }

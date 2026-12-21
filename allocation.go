@@ -49,6 +49,10 @@ func (a *Allocation) PreparePeer(ctx context.Context, peer netip.AddrPort) error
 	}
 
 	if canonical.Addr().Is4() != a.relayedAddr.Addr().Is4() {
+		if err := a.conn.CheckPreparation(ctx); err != nil {
+			return err
+		}
+
 		return errPeerFamilyMismatch
 	}
 	return a.conn.PreparePeer(ctx, canonical)

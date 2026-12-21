@@ -25,20 +25,30 @@ func peerAttributeSize(ip netip.Addr) int {
 	return 8 + ip.BitLen()/8 // TLV header, family/port and address
 }
 
+// Retry authority comes only from the current authenticated response.
+// A socket failure can wrap a previous permission attempt's error.
+type permissionOutcome uint8
+
+const (
+	permissionFinal permissionOutcome = iota
+	permissionSealed
+	permissionChallenged
+)
+
 // CreatePermissions submits one authenticated request.
-func (c *UDPConn) CreatePermissions(addrs ...netip.AddrPort) (bool, error) {
+func (c *UDPConn) CreatePermissions(addrs ...netip.AddrPort) (permissionOutcome, error) {
 	return c.sendPermissions(c.nonce(), addrs)
 }
 
-func (c *UDPConn) sendPermissions(nonce stun.Nonce, addrs []netip.AddrPort) (bool, error) {
+func (c *UDPConn) sendPermissions(nonce stun.Nonce, addrs []netip.AddrPort) (permissionOutcome, error) {
 	if c.isClosed() {
-		return true, c.closedErr()
+		return permissionSealed, c.closedErr()
 	}
 	room := c.permissionRoom(nonce)
 	for _, addr := range addrs {
 		room -= peerAttributeSize(addr.Addr())
 		if room < 0 {
-			return false, errPermissionRequestSize
+			return permissionFinal, errPermissionRequestSize
 		}
 	}
 	setters := []stun.Setter{
@@ -59,18 +69,18 @@ func (c *UDPConn) sendPermissions(nonce stun.Nonce, addrs []netip.AddrPort) (boo
 
 	msg, err := stun.Build(setters...)
 	if err != nil {
-		return false, err
+		return permissionFinal, err
 	}
 
 	if len(msg.Raw) >= c.permissionRequestLimit || int(binary.BigEndian.Uint16(msg.Raw[2:4])) != len(msg.Raw)-20 {
-		return false, errPermissionRequestSize
+		return permissionFinal, errPermissionRequestSize
 	}
 	res, sealed, err := c.performTransaction(msg)
 	if sealed {
-		return true, err
+		return permissionSealed, err
 	}
 	if err != nil {
-		return false, err
+		return permissionFinal, err
 	}
 
 	if res.Type.Class == stun.ClassErrorResponse {
@@ -79,7 +89,7 @@ func (c *UDPConn) sendPermissions(nonce stun.Nonce, addrs []netip.AddrPort) (boo
 			if code.Code == stun.CodeStaleNonce {
 				c.setNonceFromMsg(res)
 
-				return false, errTryAgain
+				return permissionChallenged, errTryAgain
 			}
 
 			turnError := &stun.TurnError{
@@ -87,11 +97,11 @@ func (c *UDPConn) sendPermissions(nonce stun.Nonce, addrs []netip.AddrPort) (boo
 				ErrorCodeAttr:   code,
 			}
 
-			return false, turnError
+			return permissionFinal, turnError
 		}
 
-		return false, fmt.Errorf("%s", res.Type)
+		return permissionFinal, fmt.Errorf("%s: %w", res.Type, err)
 	}
 
-	return false, nil
+	return permissionFinal, nil
 }

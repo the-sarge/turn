@@ -236,8 +236,17 @@ func (c *UDPConn) ReadFrom(p []byte) (int, netip.AddrPort, error) {
 	}
 }
 
-func (c *UDPConn) createPermission(addr netip.AddrPort) (sealed bool, err error) {
-	return c.CreatePermissions(addr)
+// CheckPreparation preserves cancellation and closure precedence for
+// canonical peers, including local rejections before membership admission.
+func (c *UDPConn) CheckPreparation(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return context.Cause(ctx)
+	}
+	if c.isClosed() {
+		return c.closedErr()
+	}
+
+	return nil
 }
 
 // PreparePeer creates a permission for the canonical peer and waits until the
@@ -247,11 +256,8 @@ func (c *UDPConn) createPermission(addr netip.AddrPort) (sealed bool, err error)
 // share one permission and one bind attempt; canceling ctx wakes only that
 // caller (with its cause) and leaves the shared work running.
 func (c *UDPConn) PreparePeer(ctx context.Context, peer netip.AddrPort) error {
-	if err := ctx.Err(); err != nil {
-		return context.Cause(ctx)
-	}
-	if c.isClosed() {
-		return c.closedErr()
+	if err := c.CheckPreparation(ctx); err != nil {
+		return err
 	}
 
 	if err := c.awaitPermission(ctx, peer); err != nil {
@@ -260,11 +266,8 @@ func (c *UDPConn) PreparePeer(ctx context.Context, peer netip.AddrPort) error {
 
 	bound, ok := c.bindingMgr.getOrCreate(peer)
 	if !ok {
-		if err := ctx.Err(); err != nil {
-			return context.Cause(ctx)
-		}
-		if c.isClosed() {
-			return c.closedErr()
+		if err := c.CheckPreparation(ctx); err != nil {
+			return err
 		}
 
 		return ErrChannelBindFailed
@@ -322,10 +325,10 @@ func (c *UDPConn) startPermissionAttempt(perm *permission, peer netip.AddrPort) 
 
 				break
 			}
-			var sealed bool
-			sealed, err = c.createPermission(peer)
-			deleteOnFailure = !sealed && err != nil
-			if sealed || !errors.Is(err, errTryAgain) {
+			var outcome permissionOutcome
+			outcome, err = c.CreatePermissions(peer)
+			deleteOnFailure = outcome != permissionSealed && err != nil
+			if outcome != permissionChallenged {
 				break
 			}
 		}

@@ -8,7 +8,7 @@ A single CreatePermission request for every IP in an Allocation grows with membe
 
 ## Admission and representation
 
-After canonicalization, PreparePeer rejects peers outside the allocated relay's address family before creating or joining a permission. This client has one relay per Allocation. A mismatched address can cause the server to reject an entire request under [RFC 8656 section 10.2](https://www.rfc-editor.org/rfc/rfc8656.html#section-10.2). WriteTo keeps its existing validation and readiness policy.
+After canonicalization and the existing cancellation and closure checks, PreparePeer rejects peers outside the allocated relay's address family before creating or joining a permission. This client has one relay per Allocation. A mismatched address can cause the server to reject an entire request under [RFC 8656 section 10.2](https://www.rfc-editor.org/rfc/rfc8656.html#section-10.2). WriteTo keeps its existing validation and readiness policy.
 
 The client derives an exclusive STUN size limit from the server's address family. Following [RFC 8489 section 6.1](https://www.rfc-editor.org/rfc/rfc8489.html#section-6.1), assume ordinary IP and UDP headers, unknown path MTU and no known smaller IPv4 first hop. Stay below 548 bytes for IPv4 and 1,232 bytes for IPv6. The relay family determines each XOR-PEER-ADDRESS cost of 12 or 24 bytes. Include the STUN header, padded username, realm and nonce attributes, integrity and fingerprint. Size and encode with the same nonce, then check the encoded length before sending. A single address that cannot fit fails locally for either preparation or refresh. Other TURN methods keep their existing sizing.
 
@@ -24,4 +24,4 @@ Stop at the first final failure. When a group fails, remember its last IP in tra
 
 A final failure on a live Allocation preserves the underlying cause and fails every prepared binding under the existing readiness ordering, including those in successful and unsent groups. Membership and the Allocation survive. A later successful refresh cannot revive a terminal binding. Unsent permissions may expire, including permissions for unbound peers that can receive data.
 
-A small membership still needs one request. Each additional group adds a round trip and potentially retransmissions. The timer waits its configured interval after completion. Rotation limits repeated obstruction by one failing group but guarantees neither fairness under churn nor completion before server expiry. There is no new timer, capacity policy, path discovery or public API.
+If all members fit with the current credentials, a pass without retries needs only one request. Each additional group adds a round trip and potentially retransmissions. The timer waits its configured interval after completion. Rotation limits repeated obstruction by one failing group but guarantees neither fairness under churn nor completion before server expiry. There is no new timer, capacity policy, path discovery or public API.

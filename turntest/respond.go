@@ -312,7 +312,7 @@ func (s *Server) handleCreatePermission(msg *stun.Message, from net.Addr) {
 }
 
 // xorPeerAddresses decodes every XOR-PEER-ADDRESS attribute in the request;
-// a CreatePermission refresh carries one per permitted peer.
+// each CreatePermission request can cover a subset of the peer IPs.
 func xorPeerAddresses(msg *stun.Message) []netip.Addr {
 	var peers []netip.Addr
 	for _, attr := range msg.Attributes {

@@ -4,7 +4,6 @@
 package client
 
 import (
-	"errors"
 	"net/netip"
 	"slices"
 )
@@ -79,11 +78,11 @@ func (c *UDPConn) refreshPermissions() (sealed bool, err error) {
 
 			return false, nil
 		}
-		sealed, err = c.sendPermissions(nonce, batch.addrs)
-		if sealed {
+		outcome, err := c.sendPermissions(nonce, batch.addrs)
+		if outcome == permissionSealed {
 			return true, err
 		}
-		if errors.Is(err, errTryAgain) {
+		if outcome == permissionChallenged {
 			challenges++
 			if challenges < maxRetryAttempts {
 				order = c.permissionOrder()

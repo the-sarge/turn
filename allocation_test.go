@@ -255,3 +255,15 @@ func TestPreparePeerRejectsOtherRelayFamily(t *testing.T) {
 	_, err = allocation.WriteTo([]byte("data"), peer)
 	require.ErrorIs(t, err, ErrNotPrepared)
 }
+
+func TestPreparePeerMismatchPreservesCancellationAndClosure(t *testing.T) {
+	a, _ := newScriptedAllocation(t, &scriptedAllocationScript{})
+	other := netip.MustParseAddrPort("[2001:db8::1]:5500")
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cause := errors.New("caller stopped")
+	cancel(cause)
+	require.ErrorIs(t, a.PreparePeer(ctx, other), cause)
+	require.NoError(t, a.Close())
+	require.ErrorIs(t, a.PreparePeer(t.Context(), other), net.ErrClosed)
+	require.ErrorIs(t, a.PreparePeer(ctx, other), cause)
+}
