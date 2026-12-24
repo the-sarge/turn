@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/pion/stun/v3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/the-sarge/turn/v5/internal/proto"
@@ -164,12 +165,49 @@ func TestPermissionRefreshCoverage(t *testing.T) {
 	}
 }
 
+// A server rejects a whole CreatePermission if it refuses one address. A peer
+// whose own request is still unanswered must not share a refresh with others.
+func TestPermissionRefreshSurvivesRefusedPendingPeer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newRefreshServer(t, 0)
+		c := s.conn
+		prepared, refused := refreshPeer(1), refreshPeer(2)
+		require.NoError(t, c.PreparePeer(t.Context(), prepared))
+		s.requests = nil
+		s.respond = func(msg *stun.Message, _ int) (stun.ErrorCode, string) {
+			if slices.Contains(refreshAddresses(t, msg), refused) {
+				return stun.CodeForbidden, ""
+			}
+			return 0, ""
+		}
+
+		// Hold the refusal for less than the retransmission timeout, so the
+		// request is unanswered but sent only once when the refresh runs.
+		s.delay = 100 * time.Millisecond
+		result := make(chan error, 1)
+		go func() { result <- c.PreparePeer(t.Context(), refused) }()
+		synctest.Wait()
+		require.Len(t, s.requests, 1)
+		require.Empty(t, result)
+		s.delay = 0
+		c.onRefreshTimers(timerIDRefreshPerms)
+
+		var cause *stun.TurnError
+		require.ErrorAs(t, <-result, &cause)
+		assert.Equal(t, stun.CodeForbidden, cause.ErrorCodeAttr.Code)
+		_, err := c.WriteTo([]byte("data"), prepared)
+		assert.NoError(t, err, "another peer's refusal must not fail a prepared peer")
+		assert.NoError(t, c.PreparePeer(t.Context(), prepared))
+		assert.Equal(t, []netip.AddrPort{prepared}, refreshAddresses(t, s.requests[1:]...))
+	})
+}
+
 func TestPermissionRefreshReselectsUnsent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := newRefreshServer(t, 35)
+		s := newRefreshServer(t, 36)
 		c := s.conn
-		drop, replace := pendingFailure(t, c, 36), pendingFailure(t, c, 37)
-		replacement := netip.AddrPortFrom(refreshPeer(37).Addr(), 6600)
+		drop, replace := pendingFailure(t, c, 37), pendingFailure(t, c, 38)
+		replacement := netip.AddrPortFrom(refreshPeer(38).Addr(), 6600)
 		s.respond = func(_ *stun.Message, i int) (stun.ErrorCode, string) {
 			if i == 1 {
 				s.respond = func(*stun.Message, int) (stun.ErrorCode, string) { return stun.CodeForbidden, "" }
@@ -184,7 +222,7 @@ func TestPermissionRefreshReselectsUnsent(t *testing.T) {
 		c.onRefreshTimers(timerIDRefreshPerms)
 		// Two foreground denials intervene between the two refresh transactions.
 		require.Len(t, s.requests, 4)
-		require.Equal(t, []netip.AddrPort{replacement}, refreshAddresses(t, s.requests[3]))
+		require.Equal(t, []netip.AddrPort{refreshPeer(36), replacement}, refreshAddresses(t, s.requests[3]))
 	})
 }
 
@@ -316,12 +354,12 @@ func pendingFailure(t *testing.T, c *UDPConn, i int) func() {
 }
 
 func TestPermissionRefreshNonceReplacement(t *testing.T) {
-	s := newRefreshServer(t, 34)
+	s := newRefreshServer(t, 35)
 	c := s.conn
-	retire := pendingFailure(t, c, 35)
-	require.NoError(t, c.awaitPermission(t.Context(), refreshPeer(36)))
+	retire := pendingFailure(t, c, 36)
+	require.NoError(t, c.awaitPermission(t.Context(), refreshPeer(37)))
 	s.requests = nil
-	replacement := refreshPeer(35) // Even the same endpoint is a new membership.
+	replacement := refreshPeer(36) // Even the same endpoint is a new membership.
 	s.respond = func(_ *stun.Message, i int) (stun.ErrorCode, string) {
 		if i != 2 {
 			return 0, ""
@@ -330,30 +368,43 @@ func TestPermissionRefreshNonceReplacement(t *testing.T) {
 		retire()
 		s.respond = nil
 		require.NoError(t, c.PreparePeer(t.Context(), replacement))
-		require.NoError(t, c.awaitPermission(t.Context(), refreshPeer(37)))
+		require.NoError(t, c.awaitPermission(t.Context(), refreshPeer(38)))
 		s.respond = acceptRefresh
 		return stun.CodeStaleNonce, "replacement"
 	}
 	c.onRefreshTimers(timerIDRefreshPerms)
 	require.Len(t, s.requests, 4)
-	require.Equal(t, refreshPeer(35), refreshAddresses(t, s.requests[0])[34])
-	require.Equal(t, []netip.AddrPort{replacement, refreshPeer(36), refreshPeer(37)}, refreshAddresses(t, s.requests[3]))
+	require.Equal(t, []netip.AddrPort{refreshPeer(37)}, refreshAddresses(t, s.requests[1]))
+	require.Equal(t, []netip.AddrPort{replacement, refreshPeer(37), refreshPeer(38)}, refreshAddresses(t, s.requests[3]))
 }
 
-func TestPermissionRefreshMissingCursor(t *testing.T) {
+// The pending peer sits at the 35-address boundary. Counting it would push out
+// peer 36, and recording it as the last failure would start the next pass there.
+func TestPermissionRefreshPendingPeerTakesNoRoomOrTurn(t *testing.T) {
 	s := newRefreshServer(t, 34)
-	retire := pendingFailure(t, s.conn, 35)
-	require.NoError(t, s.conn.awaitPermission(t.Context(), refreshPeer(36)))
+	c := s.conn
+	pendingFailure(t, c, 35)
+	s.respond = nil
+	for _, i := range []int{36, 37} {
+		require.NoError(t, c.awaitPermission(t.Context(), refreshPeer(i)))
+	}
 	s.respond = func(*stun.Message, int) (stun.ErrorCode, string) { return stun.CodeForbidden, "" }
-	s.conn.onRefreshTimers(timerIDRefreshPerms)
-	retire()
-	s.respond = acceptRefresh
-	s.requests = nil
-	s.conn.onRefreshTimers(timerIDRefreshPerms)
-	got := refreshAddresses(t, s.requests...)
+	c.onRefreshTimers(timerIDRefreshPerms)
+	require.Len(t, s.requests, 1)
+	got := refreshAddresses(t, s.requests[0])
 	require.Len(t, got, 35)
-	require.Equal(t, refreshPeer(36), got[0])
+	require.NotContains(t, got, refreshPeer(35))
+	require.Equal(t, refreshPeer(36), got[34])
+
+	s.requests = nil
+	s.respond = acceptRefresh
+	c.onRefreshTimers(timerIDRefreshPerms)
+	require.Len(t, s.requests, 2)
+	got = refreshAddresses(t, s.requests...)
+	require.Len(t, got, 36)
+	require.Equal(t, refreshPeer(37), got[0])
 	require.Equal(t, refreshPeer(1), got[1])
+	require.Equal(t, refreshPeer(36), got[35])
 }
 
 func TestPermissionRefreshInterruption(t *testing.T) {

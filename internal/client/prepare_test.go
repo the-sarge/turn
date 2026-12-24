@@ -183,35 +183,31 @@ func requirePermissionRefresh(t *testing.T, h *prepareHarness) {
 	perm, attempt, fresh := h.conn.permMap.beginOrJoin(pending)
 	require.True(t, fresh)
 
-	perform := h.script.performTransaction
-	var refresh *stun.Message
-	h.script.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
-		refresh = msg
+	requireRefreshed := func(want ...netip.AddrPort) {
+		t.Helper()
 
-		return perform(msg)
-	}
-	sealed, err := h.conn.refreshPermissions()
-	h.script.performTransaction = perform
-	require.NoError(t, err)
-	require.False(t, sealed)
-	require.NotNil(t, refresh)
-	require.Equal(t, stun.NewType(stun.MethodCreatePermission, stun.ClassRequest), refresh.Type)
+		perform := h.script.performTransaction
+		var refresh *stun.Message
+		h.script.performTransaction = func(msg *stun.Message) (*stun.Message, error) {
+			refresh = msg
 
-	var ips []string
-	require.NoError(t, refresh.ForEach(stun.AttrXORPeerAddress, func(msg *stun.Message) error {
-		var peer proto.PeerAddress
-		if err := peer.GetFrom(msg); err != nil {
-			return err
+			return perform(msg)
 		}
-		ips = append(ips, peer.IP.String())
+		sealed, err := h.conn.refreshPermissions()
+		h.script.performTransaction = perform
+		require.NoError(t, err)
+		require.False(t, sealed)
+		require.NotNil(t, refresh)
+		require.Equal(t, stun.NewType(stun.MethodCreatePermission, stun.ClassRequest), refresh.Type)
+		assert.ElementsMatch(t, want, refreshAddresses(t, refresh))
+	}
 
-		return nil
-	}))
-	assert.ElementsMatch(t, []string{h.peer.Addr().String(), unbound.Addr().String(), pending.Addr().String()}, ips)
+	requireRefreshed(h.peer, unbound)
 
 	h.conn.runPermissionAttempt(perm, pending)
 	<-attempt.done
 	require.NoError(t, attempt.result())
+	requireRefreshed(h.peer, unbound, pending)
 }
 
 // PreparePeer checks Err at entry and again when the manager is full.
