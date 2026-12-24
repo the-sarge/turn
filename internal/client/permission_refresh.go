@@ -14,7 +14,8 @@ type permissionBatch struct {
 }
 
 // Snapshot addresses give us only the traversal order. Select current
-// representatives under the membership lock, including pending attempts.
+// permitted representatives under the membership lock. A pending peer relies on
+// its own request, because one refused address rejects everyone in the batch.
 // No permission is resolved here, and the lock never spans encoding or I/O.
 func (m *permissionMap) selectBatch(order []netip.AddrPort, room int, confirmed map[*permission]bool) (permissionBatch, []netip.AddrPort) {
 	m.mutex.RLock()
@@ -23,7 +24,7 @@ func (m *permissionMap) selectBatch(order []netip.AddrPort, room int, confirmed 
 	var batch permissionBatch
 	for i, addr := range order {
 		p := m.permMap[addr.Addr()]
-		if p == nil || confirmed[p] {
+		if p == nil || confirmed[p] || p.join() != nil {
 			continue
 		}
 		room -= peerAttributeSize(p.addr.Addr())
