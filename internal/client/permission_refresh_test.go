@@ -181,8 +181,8 @@ func TestPermissionRefreshSurvivesRefusedPendingPeer(t *testing.T) {
 			return 0, ""
 		}
 
-		// Hold the refusal for less than the retransmission timeout, so the
-		// request is unanswered but sent only once when the refresh runs.
+		// Delay the refusal so the refresh runs first. Stay under the
+		// retransmission timeout, or the final check also sees a resent request.
 		s.delay = 100 * time.Millisecond
 		result := make(chan error, 1)
 		go func() { result <- c.PreparePeer(t.Context(), refused) }()
